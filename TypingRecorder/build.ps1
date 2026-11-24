@@ -29,6 +29,10 @@ $refs = @(
     '/reference:System.Core.dll',
     '/reference:System.Drawing.dll',
     '/reference:System.Windows.Forms.dll',
+    '/reference:System.Security.dll',                 # DPAPI (ProtectedData) - Phase 5/6
+    '/reference:System.IO.Compression.dll',           # ZipArchive - Phase 5 backups
+    '/reference:System.IO.Compression.FileSystem.dll',
+    '/reference:System.Net.Http.dll',                 # optional AI review - Phase 6
     ('/reference:' + $uiaTypes),
     ('/reference:' + $uiaClient)
 )

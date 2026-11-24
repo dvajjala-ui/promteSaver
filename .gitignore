@@ -38,3 +38,6 @@ apps/desktop/src-tauri/binaries/
 apps/desktop/src-tauri/runtime/
 .vault-session.lock
 __pycache__/
+
+# Added by AgentForge — keep secrets and build output out of git
+.npmrc
