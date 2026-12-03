@@ -180,7 +180,7 @@ namespace TypingRecorder {
                     default:
                         // Control characters and the two line/paragraph separators
                         // are emitted as \uXXXX so the body is safe everywhere.
-                        if (c < ' ' || c == ' ' || c == ' ') {
+                        if (c < ' ' || c == '\u2028' || c == '\u2029') {
                             AppendUnicodeEscape(sb, c);
                         } else {
                             sb.Append(c);
