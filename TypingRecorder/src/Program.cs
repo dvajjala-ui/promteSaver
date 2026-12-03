@@ -88,7 +88,7 @@ namespace TypingRecorder {
                 "   •  the application you were typing in (e.g. chrome.exe, Code.exe)\n" +
                 "   •  the window title, and\n" +
                 "   •  the active website host + path when that app is a browser.\n\n" +
-                "Copy, cut and paste text is recorded too. Everything is written to Markdown files on this PC only — there is no upload and no cloud. Password and Windows credential windows are skipped before any text is read, URL query strings are dropped, and obvious secrets (API keys, tokens, passwords) are masked before saving.\n\n" +
+                "Copy, cut and paste text is recorded too. Everything is written to Markdown files on this PC only — there is no upload and no cloud. Password and Windows credential windows are skipped before any text is read, URL query strings are dropped, and obvious secrets (API keys, tokens, passwords) are masked before saving. An optional end-of-day AI grammar review is OFF unless you turn it on and add your own key; it is the only feature that can send text off this PC, and only the exact text you preview and approve each time.\n\n" +
                 "Recording never starts on its own: nothing is captured until you press Record, and Stop ends it at once.";
             body.SetBounds(24, 60, 512, 250);
             Controls.Add(body);
@@ -153,6 +153,9 @@ namespace TypingRecorder {
         TextBox liveBox;
         CaptureIndex captureIndex;
         LibraryPanel libraryPanel;
+        AppSettings appSettings;
+        SnippetLibrary snippets;
+        IdleWatch idleWatch;
         TabControl tabs;
 
         // Diagnostics / coverage
@@ -196,8 +199,11 @@ namespace TypingRecorder {
             fieldClient = new FieldSnapshotClient(this, OnFieldSnapshot, OnFieldGap);
             string indexDir = System.IO.Path.Combine(MarkdownStore.DataRoot, "index");
             try { System.IO.Directory.CreateDirectory(indexDir); } catch { }
+            try { MarkdownStore.Protection = CaptureProtection.Unlock(); } catch { MarkdownStore.Protection = null; } // resume an encrypted vault if enabled
+            appSettings = AppSettings.Load();
             captureIndex = new CaptureIndex(MarkdownStore.CaptureDir, indexDir);
             libraryPanel = new LibraryPanel(captureIndex);
+            snippets = new SnippetLibrary(indexDir);
             capture = new GlobalKeyboardCapture(OnChunk, OnGap);
 
             BuildUi();
@@ -229,6 +235,13 @@ namespace TypingRecorder {
                 };
             }
             try { SystemEvents.SessionSwitch += OnSessionSwitch; } catch { }
+
+            if (appSettings.IdleLockMinutes > 0) {
+                idleWatch = new IdleWatch(appSettings.IdleLockMinutes, delegate {
+                    try { BeginInvoke((MethodInvoker)LockNow); } catch { }
+                });
+                try { idleWatch.Start(); } catch { }
+            }
 
             // Realize the window handle now so background callbacks (writer, field
             // worker, activate) can BeginInvoke even when we start hidden in the tray.
@@ -287,6 +300,10 @@ namespace TypingRecorder {
             var refresh = MakeFlat("Refresh library", 160);
             refresh.Click += delegate { captureIndex.BeginBuild(); };
             actions.Controls.Add(refresh);
+
+            var tools = MakeFlat("Tools  ▾", 308);
+            tools.Click += delegate { ShowToolsMenu(tools); };
+            actions.Controls.Add(tools);
 
             // Tabs
             tabs = new TabControl();
@@ -678,6 +695,66 @@ namespace TypingRecorder {
             }
         }
 
+        // -- Tools (Phase 5-7 features) ------------------------------------
+        void ShowToolsMenu(Control anchor) {
+            var m = new ContextMenuStrip();
+            m.Items.Add("Review today…", null, delegate { OpenReview(); });
+            m.Items.Add("Find related…", null, delegate { OpenRecall(); });
+            m.Items.Add("Snippets…", null, delegate { OpenSnippets(); });
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add("AI review settings…", null, delegate { OpenAiSettings(); });
+            m.Items.Add("Privacy & data…", null, delegate { OpenPrivacy(); });
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add("Lock now", null, delegate { LockNow(); });
+            m.Show(anchor, new Point(0, anchor.Height));
+        }
+
+        void OpenReview() {
+            try { using (var f = new ReviewForm(captureIndex, DateTime.Now.ToString("yyyy-MM-dd"))) f.ShowDialog(this); }
+            catch (Exception e) { ToolError(e); }
+        }
+        void OpenRecall() {
+            try { using (var f = new RecallForm(captureIndex, null)) f.ShowDialog(this); }
+            catch (Exception e) { ToolError(e); }
+        }
+        void OpenSnippets() {
+            try { using (var f = new SnippetsForm(snippets)) f.ShowDialog(this); }
+            catch (Exception e) { ToolError(e); }
+        }
+        void OpenAiSettings() {
+            try { using (var f = new AiSettingsForm()) f.ShowDialog(this); }
+            catch (Exception e) { ToolError(e); }
+        }
+        void OpenPrivacy() {
+            try { using (var f = new PrivacyForm(appSettings, LockNow, OnPrivacyChanged)) f.ShowDialog(this); }
+            catch (Exception e) { ToolError(e); }
+        }
+
+        void OnPrivacyChanged() {
+            // Retention / encryption changed files on disk: rebuild the index, and
+            // re-arm the idle lock from the possibly-changed setting.
+            try { captureIndex.BeginBuild(); } catch { }
+            try {
+                if (appSettings.IdleLockMinutes > 0) {
+                    if (idleWatch == null) {
+                        idleWatch = new IdleWatch(appSettings.IdleLockMinutes, delegate { try { BeginInvoke((MethodInvoker)LockNow); } catch { } });
+                        idleWatch.Start();
+                    } else { idleWatch.SetThreshold(appSettings.IdleLockMinutes); idleWatch.Rearm(); }
+                } else if (idleWatch != null) { idleWatch.Stop(); }
+            } catch { }
+        }
+
+        void LockNow() {
+            try { if (recording) StopRecording(); } catch { }  // stop capture
+            try { shownOnce = true; Hide(); } catch { }         // leave the screen (tray only)
+            try { if (tray != null) tray.ShowFirstMinimizeHint(); } catch { }
+        }
+
+        void ToolError(Exception e) {
+            MessageBox.Show(this, "Could not open this tool:\n\n" + e.Message, Program.AppName,
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
         protected override void OnFormClosing(FormClosingEventArgs e) {
             // Closing the window (X) hides to the tray and keeps recording; only a
             // real Quit (tray menu) or a Windows shutdown tears the app down.
@@ -696,6 +773,8 @@ namespace TypingRecorder {
             try { if (clipboard != null) clipboard.Dispose(); } catch { }     // stop the clipboard listener
             try { if (reconciler != null) reconciler.FlushAll(); } catch { }  // commit any open session
             try { if (writer != null) writer.Dispose(); } catch { }           // then flush the queue
+            try { if (idleWatch != null) idleWatch.Dispose(); } catch { }
+            try { if (snippets != null) snippets.Dispose(); } catch { }
             try { if (captureIndex != null) captureIndex.Dispose(); } catch { } // persist overlay + stop timers
             try { if (monitor != null) monitor.Dispose(); } catch { }
             try { if (tray != null) tray.Dispose(); } catch { }

@@ -99,6 +99,18 @@ Consent → Record → capture typing + app + site → Markdown → review → S
 
 ## Status log
 
+- **2026-12-03** — **Phases 5–7 built and wired** (all 8 phases now in the app).
+  22 new modules compile with a backward-compatible `MarkdownStore` encryption
+  seam (plaintext stays the default). Wired into the app via a **Tools** menu:
+  Review today (offline proofreading + optional AI), Find related (recall),
+  Snippets, AI review settings (off by default, local key, preview+consent),
+  Privacy & data (optional DPAPI encryption, backup/export/import, retention,
+  trash/restore), Lock now, and idle-lock. Consent screen updated to disclose the
+  optional AI path. Verified: builds clean (247 KB); all six new dialogs open
+  without crashing; MainForm constructs with the new wiring. Still needs physical
+  use to confirm content-level behaviour (capture, AI round-trip with a real key,
+  encryption round-trip, retention deletes).
+
 - **2026-11-04** — Phase 0 complete (base committed to `main`). Roadmap locked.
   Landed: Phase 1.1 (coverage/diagnostics), 1.5 (secret redaction), and most of
   1.3 (AltGr, dead keys/ligatures, fast-typing write queue, IME safeguard).

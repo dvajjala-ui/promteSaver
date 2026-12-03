@@ -146,9 +146,10 @@ namespace TypingRecorder {
             split.BackColor = colPanel;
             split.Panel1.BackColor = colPanel;
             split.Panel2.BackColor = colBack;
-            split.Panel1MinSize = 240;
-            split.Panel2MinSize = 470;
             split.SplitterWidth = 6;
+            // Min sizes throw if the container is not yet sized; apply best-effort now
+            // and again in OnShown once the form has its real width.
+            try { split.Panel1MinSize = 240; split.Panel2MinSize = 470; } catch { }
 
             // --- left: captured prompt list --------------------------------
             Label leftHead = MakeSectionLabel("Captured prompts");
@@ -370,6 +371,14 @@ namespace TypingRecorder {
         // ===================================================================
         protected override void OnLoad(EventArgs e) {
             base.OnLoad(e);
+            // The form is sized now, so the split min sizes / position apply safely.
+            try {
+                if (split != null && split.Width > 240 + 470 + split.SplitterWidth) {
+                    split.Panel1MinSize = 240;
+                    split.Panel2MinSize = 470;
+                    split.SplitterDistance = Math.Max(240, split.Width / 3);
+                }
+            } catch { }
             if (entryList.Items.Count > 0) {
                 if (entryList.SelectedIndex < 0) entryList.SelectedIndex = 0; // fires OnEntrySelected
                 else LoadSelected();
