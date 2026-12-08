@@ -2,6 +2,19 @@
 
 > **Documentation scope (31 October 2026): Current reference.** Use the current objective for priorities and the readiness/test records for acceptance; dated results retain their original scope. [Core objective](CORE_OBJECTIVE.md) | [Documentation index](DOCUMENTATION_INDEX.md)
 
+> **Active build pointer (December 2026).** Per the 31 October v1 override, active
+> development is the single native **`TypingRecorder/`** app (C# WinForms, one
+> `.exe`, no Node service), with its own [README](../TypingRecorder/README.md),
+> [PRODUCT](../TypingRecorder/PRODUCT.md) and [ROADMAP](../TypingRecorder/ROADMAP.md).
+> All eight phases are built and wired there (capture + app/site attribution →
+> Markdown, searchable Library with per-entry tools, optional DPAPI encryption,
+> tray/lock, optional off-by-default AI review, "What's next" tab). The `v0.9`
+> documents in this `docs/` tree describe the **earlier Node-service / browser-helper
+> architecture** that TypingRecorder is a clean restart of — a reference to port
+> from, not the current runtime. Their test counts, benchmarks, bundles and hashes
+> belong to that older tree and are not TypingRecorder evidence. TypingRecorder's
+> own status (tested-here vs needs-physical-use) lives in its README status section.
+
 ## Current continuation — 31 October 2026
 
 Start with [CORE_OBJECTIVE.md](CORE_OBJECTIVE.md), [PRODUCT_DIRECTION.md](PRODUCT_DIRECTION.md), [READINESS_V0_9.md](READINESS_V0_9.md) and [NEXT_SPRINTS.md](NEXT_SPRINTS.md). Windows capture → local memory → review → reuse is the priority. Secondary library/writing features support that loop; macOS and optional sync are later work.
