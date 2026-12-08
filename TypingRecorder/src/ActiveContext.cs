@@ -90,10 +90,9 @@ namespace TypingRecorder {
             uint pid; GetWindowThreadProcessId(hwnd, out pid);
             if (pid == 0) return ContextSnapshot.Empty;
 
-            string process = null;
-            try {
-                using (var p = Process.GetProcessById((int)pid)) process = p.ProcessName;
-            } catch { return ContextSnapshot.Empty; }
+            // Shared cheap resolver instead of Process.GetProcessById(...).ProcessName,
+            // which snapshots every process on each poll (recurring idle CPU while recording).
+            string process = ProcessNames.Resolve(pid);
             if (process == null) return ContextSnapshot.Empty;
 
             string title = GetTitle(hwnd);

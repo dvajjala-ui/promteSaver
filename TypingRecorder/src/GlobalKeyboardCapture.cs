@@ -80,24 +80,6 @@ namespace TypingRecorder {
         [DllImport("kernel32.dll", CharSet = CharSet.Auto)]
         static extern IntPtr GetModuleHandle(string lpModuleName);
 
-        // Direct per-PID image-name query. Process.GetProcessById(...).ProcessName on
-        // the .NET Framework snapshots EVERY running process (tens of ms, allocating).
-        // That ran on the keyboard-hook thread on each window switch, so it is replaced
-        // by a single OpenProcess + QueryFullProcessImageName, with the managed path
-        // kept only as a fallback.
-        [DllImport("kernel32.dll", SetLastError = true)]
-        static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwProcessId);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        static extern bool CloseHandle(IntPtr hObject);
-
-        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
-
-        const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
-
         // Virtual-key codes we care about
         const int VK_BACK      = 0x08;
         const int VK_RETURN    = 0x0D;
@@ -371,43 +353,12 @@ namespace TypingRecorder {
             if (window == IntPtr.Zero) return null;
             uint pid; GetWindowThreadProcessId(window, out pid);
             if (pid == 0) return null;
-
-            // Fast path: a single direct query, no process enumeration.
-            string name = GetProcessNameFast(pid);
-            if (name == null) {
-                // Fallback (rare): the managed path, which snapshots all processes.
-                try { using (var p = Process.GetProcessById((int)pid)) name = p.ProcessName; }
-                catch { return null; }
-            }
+            // Shared cheap resolver (fast per-PID query, managed fallback). This used to
+            // snapshot every process on the hook thread on each window switch.
+            string name = ProcessNames.Resolve(pid);
             if (string.IsNullOrEmpty(name)) return null;
             if (string.Equals(name, ownProcessName, StringComparison.OrdinalIgnoreCase)) return null;
             return name;
-        }
-
-        // Resolve a PID to its image file name WITHOUT the directory or ".exe" suffix,
-        // to match Process.ProcessName. Returns null on any failure so GetProcessName
-        // can fall back to the managed path. Requests only QUERY_LIMITED_INFORMATION,
-        // which succeeds for same-user processes without elevation.
-        internal static string GetProcessNameFast(uint pid) {
-            IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-            if (h == IntPtr.Zero) return null;
-            try {
-                StringBuilder sb = new StringBuilder(260); // MAX_PATH
-                uint size = (uint)sb.Capacity;
-                if (!QueryFullProcessImageName(h, 0, sb, ref size) || size == 0) return null;
-                return StripToProcessName(sb.ToString(0, (int)size));
-            } catch { return null; }
-            finally { CloseHandle(h); }
-        }
-
-        // "C:\...\chrome.exe" -> "chrome" (filename without directory or extension).
-        internal static string StripToProcessName(string path) {
-            if (string.IsNullOrEmpty(path)) return null;
-            int slash = path.LastIndexOf('\\');
-            string name = slash >= 0 ? path.Substring(slash + 1) : path;
-            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                name = name.Substring(0, name.Length - 4);
-            return name.Length == 0 ? null : name;
         }
 
         bool IsBlocked(string processName) {
