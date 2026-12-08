@@ -129,6 +129,9 @@ namespace TypingRecorder {
         // recorded, and anything buffered just before we learned is discarded. This is
         // the keystroke-path counterpart to the field worker refusing to read the value.
         volatile bool secureField;
+        // Content-free diagnostic: keys dropped because secureField was on. Surfaced in
+        // the Diagnostics tab so a stuck "protected field" pause is visible, not silent.
+        int secureSuppressedKeys;
 
         sealed class WindowBuffer {
             internal string Source;
@@ -159,6 +162,9 @@ namespace TypingRecorder {
         internal bool Enabled { get { return enabled; } }
         internal string CurrentSource { get { return enabled ? lastSource : null; } }
         internal bool IsSecureField { get { return secureField; } }
+        /// <summary>Keys dropped during this session because a protected field was
+        /// (or was still reported as) focused. A count only; never what was typed.</summary>
+        internal int SecureSuppressedKeys { get { return secureSuppressedKeys; } }
 
         /// <summary>
         /// Called on the UI thread when focus enters (on=true) or leaves (on=false) a
@@ -179,6 +185,7 @@ namespace TypingRecorder {
                 int err = Marshal.GetLastWin32Error();
                 throw new InvalidOperationException("Could not install the global keyboard hook (Win32 error " + err + "). This is normal on a locked desktop.");
             }
+            secureSuppressedKeys = 0;
             enabled = true;
         }
 
@@ -237,6 +244,7 @@ namespace TypingRecorder {
             // A password / protected field is focused (per the UIA field worker): never
             // buffer or record anything typed into it. Drop any buffer for this window too.
             if (secureField) {
+                secureSuppressedKeys++;
                 DiscardWindowBuffer(window);
                 idleTimer.Stop();
                 return;

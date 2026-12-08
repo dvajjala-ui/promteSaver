@@ -86,7 +86,7 @@ Documents\TypingRecorder\captures\YYYY-MM-DD.md.enc    (if encryption is on)
 | **Live** | Captured blocks as they stream in during a recording session. |
 | **Library** | Searchable history (filter/group by app, site, day; pin, delete-with-undo, restore, purge) with per-entry tool shortcuts. |
 | **What's next** | An honest, static list of what is shipped vs. planned. Nothing here records, uploads, or runs AI. |
-| **Diagnostics** | Live "capturing vs skipped (why)" per app and session counters. |
+| **Diagnostics** | Live "capturing vs skipped (why)" per app, session counters, and the keystroke path's protected-field pause state (active / paused, keys held back, stale pauses auto-cleared, field-worker status) — so a stuck pause is visible, never silent. |
 
 ## Tools (right-click an entry, or the **Tools** button)
 
@@ -105,8 +105,11 @@ Documents\TypingRecorder\captures\YYYY-MM-DD.md.enc    (if encryption is on)
 
 - It never starts recording on its own — only after you press Record.
 - **Password and Windows credential windows are skipped** before any text is
-  read (the keystroke hook is told to pause on protected / password fields, with
-  a fail-open signal so capture is never silently stuck off).
+  read. The keystroke hook pauses while the field reader reports a protected /
+  password field focused; that report is a short **lease** (re-confirmed every
+  ~750 ms, expiring after 2.5 s if not renewed), so a missed focus event can
+  never leave capture silently stuck off in every other app — while a password
+  field that is still focused keeps renewing it.
 - URL **query strings and fragments are dropped** — only scheme/host/path are
   stored — so tokens some sites put in the URL aren't written to disk.
 - No background collector, no telemetry, no clipboard polling, no automatic AI
@@ -154,6 +157,9 @@ exercised by automation.
   (confirmed: neither `SendInput` nor `SendKeys` reached a raw hook), so only
   physical typing exercises capture.
 - Per-browser URL reads across browser families.
+- Typing in Teams (WebView2) and in File Explorer's search box after the
+  protected-field lease fix — both rely on the keystroke path, which synthetic
+  input cannot exercise here.
 - AI review with a real provider key (round-trip, limits, cancel-on-lock).
 - Encryption round-trip and retention deletes against a real on-disk vault over
   time (the logic is self-tested on synthetic fixtures).

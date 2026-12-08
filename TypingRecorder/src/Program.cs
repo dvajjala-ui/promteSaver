@@ -192,6 +192,16 @@ namespace TypingRecorder {
         long sessionChars;
         string lastDiagKey;
 
+        // The field worker's "protected field focused" signal is treated as a short
+        // LEASE, renewed by the worker's periodic re-check (~750 ms). If it is not
+        // renewed in time (missed UIA focus event, wedged provider, app switch across
+        // a process boundary) the keystroke pause expires on its own, so capture can
+        // never be silently stuck off in every other app. A password field that is
+        // still readable as focused keeps renewing, so it is never resumed on a guess.
+        const int SecureLeaseMs = 2500;
+        DateTime secureLeaseUntil;
+        int secureLeaseExpiries;   // diagnostics only
+
         bool recording;
 
         // Phase 4 lifecycle (tray residency, single instance, user exclusions)
@@ -242,6 +252,12 @@ namespace TypingRecorder {
                 if (recording) {
                     reconciler.Tick(DateTime.Now);   // idle finalize + paste-window deadline
                     if (pendingClipOp != null && DateTime.Now > pendingClipExpiry) pendingClipOp = null;
+                    // Fail-open: a protected-field pause that the worker stopped renewing expires.
+                    if (capture != null && capture.IsSecureField && DateTime.Now > secureLeaseUntil) {
+                        capture.SetSecureField(false);
+                        secureLeaseExpiries++;
+                        AppendLive("[field] protected-field signal not renewed — keystroke capture resumed");
+                    }
                 }
                 RefreshCurrentApp(); RefreshDiagnostics();
                 if (tray != null) {
@@ -466,6 +482,7 @@ namespace TypingRecorder {
                 try { if (idleWatch != null) idleWatch.Rearm(); } catch { }  // re-arm idle-lock for this session
                 appCounts.Clear(); skipLog.Clear();
                 sessionChunks = 0; sessionChars = 0; lastDiagKey = null;
+                secureLeaseExpiries = 0; secureLeaseUntil = DateTime.MinValue;
                 AppendLive("--- recording started " + DateTime.Now.ToString("HH:mm:ss") + " ---");
             } catch (Exception e) {
                 // Roll back anything already started so the keyboard hook is never left
@@ -622,8 +639,17 @@ namespace TypingRecorder {
         // leaves (on=false) a password / protected field. Suppress keystroke capture for
         // it — the keystroke-path counterpart to the worker refusing to read its value.
         void OnSecureFocus(bool on) {
-            if (capture != null) capture.SetSecureField(on);
-            if (on) AppendLive("[field] protected field — capture paused");
+            if (capture == null) return;
+            if (on) {
+                bool was = capture.IsSecureField;
+                capture.SetSecureField(true);
+                secureLeaseUntil = DateTime.Now.AddMilliseconds(SecureLeaseMs);   // (re)new the lease
+                if (!was) AppendLive("[field] protected field — keystroke capture paused");
+            } else {
+                bool was = capture.IsSecureField;
+                capture.SetSecureField(false);
+                if (was) AppendLive("[field] left protected field — keystroke capture resumed");
+            }
         }
 
         // Called on the writer's background thread after each successful write;
@@ -697,6 +723,22 @@ namespace TypingRecorder {
             sb.AppendLine("  blocks saved : " + sessionChunks);
             sb.AppendLine("  chars saved  : " + sessionChars);
             sb.AppendLine("  apps captured: " + appCounts.Count);
+            sb.AppendLine();
+            // Content-free view of the keystroke path's protected-field pause, so a
+            // stuck pause (the "typed in Teams / Explorer, nothing saved" symptom) is
+            // visible here instead of silent.
+            sb.AppendLine("KEYSTROKE PATH");
+            if (!recording || capture == null) {
+                sb.AppendLine("  (not recording)");
+            } else {
+                sb.AppendLine("  state        : " + (capture.IsSecureField
+                    ? "PAUSED — a protected / password field is reported focused"
+                    : "active"));
+                sb.AppendLine("  keys held back while paused: " + capture.SecureSuppressedKeys);
+                sb.AppendLine("  stale pauses auto-cleared  : " + secureLeaseExpiries);
+                sb.AppendLine("  field worker : " + (fieldClient != null && fieldClient.WorkerAlive ? "running" : "not running")
+                    + (fieldClient != null && fieldClient.LastGap != null ? "  (last: " + fieldClient.LastGap + ")" : ""));
+            }
             sb.AppendLine();
             sb.AppendLine("BY APP");
             if (appCounts.Count == 0) sb.AppendLine("  (nothing captured yet)");

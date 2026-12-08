@@ -50,6 +50,15 @@ namespace TypingRecorder {
         const int KeyboardHook = 13, KeyDown = 0x0100, SystemKeyDown = 0x0104;
         const int MaxSnapshot = 50000;
         const int SettleMs = 800;
+        // Periodic protected-field re-check (see ReevaluateSecure): independent of UIA
+        // focus events, which Chromium / WebView2 / Electron apps can skip when focus
+        // crosses a process boundary (Teams, Explorer's search box, ...). Without it a
+        // "protected field focused" signal could outlive the field and silently keep
+        // keystroke capture paused in every other app.
+        const int SecureWatchMs = 750;
+        // After this long without a CONFIRMED protected read, stop refreshing the
+        // signal so the host's stale-guard lets capture resume (fail-open, bounded).
+        const int SecureUnreadableGraceMs = 5000;
 
         delegate IntPtr HookProcedure(int code, IntPtr message, IntPtr data);
         [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int hook, HookProcedure procedure, IntPtr module, uint thread);
@@ -83,6 +92,8 @@ namespace TypingRecorder {
         // if a future, non-worker host ever wants it.
         readonly bool allowValuePatternFallback;
         readonly System.Windows.Forms.Timer settle = new System.Windows.Forms.Timer();
+        readonly System.Windows.Forms.Timer secureWatch = new System.Windows.Forms.Timer();
+        DateTime lastSecureConfirmed;   // last tick a protected field was positively read
         readonly HookProcedure keyboardProcedure;
         readonly AutomationFocusChangedEventHandler focusProcedure;
         readonly AutomationEventHandler textProcedure;
@@ -115,6 +126,8 @@ namespace TypingRecorder {
             // Bounded worker contract: never use the unbounded ValuePattern getter.
             this.allowValuePatternFallback = false;
             settle.Interval = SettleMs;
+            secureWatch.Interval = SecureWatchMs;
+            secureWatch.Tick += delegate { if (enabled) ReevaluateSecure(); };
             keyboardProcedure = KeyEvent;
             focusProcedure = FocusChanged;
             textProcedure = TextChanged;
@@ -233,12 +246,13 @@ namespace TypingRecorder {
             }
             enabled = true; generation++;
             RefreshFocusBinding();
+            secureWatch.Start();
         }
 
         internal void Stop() {
             bool wasEnabled = enabled;
             enabled = false; generation++; retryAfterBusy = false;
-            settle.Stop(); pendingWindow = IntPtr.Zero;
+            settle.Stop(); secureWatch.Stop(); pendingWindow = IntPtr.Zero;
             var old = hook; hook = IntPtr.Zero;
             if (old != IntPtr.Zero) UnhookWindowsHookEx(old);
             if (wasEnabled) {
@@ -404,10 +418,55 @@ namespace TypingRecorder {
                     }
                 }
             } catch { secure = false; }
+            if (secure) lastSecureConfirmed = DateTime.UtcNow;
             if (secure != lastSecure) {
                 lastSecure = secure;
                 var ev = SecureFocusChanged;
                 if (ev != null) ev(secure);
+            }
+        }
+
+        // Periodic, conservative re-check of the protected-field state that does NOT
+        // depend on a UIA focus event arriving. Runs on the owner thread every
+        // SecureWatchMs while enabled, reads only metadata (IsPassword / Name /
+        // AutomationId), never field text.
+        //
+        //  * confirmed protected      -> re-send "on" (a refresh: the host treats the
+        //                                signal as a short lease and lets capture resume
+        //                                if it is not renewed, so a missed "off" can never
+        //                                stick capture paused in every other app)
+        //  * confirmed NOT protected  -> send "off" once (transition)
+        //  * unreadable (no focus / UIA error) while last known protected -> keep
+        //    refreshing "on" for a bounded grace period, then stop refreshing and let
+        //    the host's lease expire. Capture is never resumed on a guess while a
+        //    password field is still readable as focused.
+        void ReevaluateSecure() {
+            bool known = false, secure = false;
+            try {
+                IntPtr window = GetForegroundWindow();
+                if (window != IntPtr.Zero) {
+                    AutomationElement focused = AutomationElement.FocusedElement;
+                    if (focused != null) {
+                        var c = focused.Current;
+                        secure = c.IsPassword || SensitiveFieldName(c.Name) || SensitiveFieldName(c.AutomationId);
+                        known = true;
+                    }
+                }
+            } catch { known = false; }
+            var ev = SecureFocusChanged;
+            if (known) {
+                if (secure) lastSecureConfirmed = DateTime.UtcNow;
+                if (secure != lastSecure) {
+                    lastSecure = secure;
+                    if (ev != null) ev(secure);
+                } else if (secure && ev != null) {
+                    ev(true); // lease refresh
+                }
+                return;
+            }
+            if (lastSecure && ev != null &&
+                (DateTime.UtcNow - lastSecureConfirmed).TotalMilliseconds <= SecureUnreadableGraceMs) {
+                ev(true); // unreadable but recently confirmed: assume still protected
             }
         }
 
@@ -468,6 +527,6 @@ namespace TypingRecorder {
             } catch { text = null; gap = "SOURCE_UNAVAILABLE"; return false; }
         }
 
-        public void Dispose() { Stop(); settle.Dispose(); }
+        public void Dispose() { Stop(); settle.Dispose(); secureWatch.Dispose(); }
     }
 }
