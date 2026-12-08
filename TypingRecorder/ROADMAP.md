@@ -92,12 +92,31 @@ Consent → Record → capture typing + app + site → Markdown → review → S
   auto-insert) · reusable templates.
 - *Reuse:* `apps/local-web/{recall via server.ts, refinement.ts}`, `top-k.ts`.
 
-### Phase 8 — "Coming soon" shell
-- Clearly-labelled area for deferred work: sync, macOS, mobile, learned preferences.
+### Phase 8 — "Coming soon" shell ✅ (done)
+- Clearly-labelled **"What's next"** tab: static, app-authored text separating
+  what is shipped from deferred work (daily AI digest, cross-app suggestions,
+  learned preferences, encrypted device sync, macOS/mobile). Nothing on it
+  records, uploads, or runs AI.
 
 ---
 
 ## Status log
+
+- **2026-12-08** — **Hardening + integration pass; all 8 phases shipped.** Ran a
+  7-subsystem adversarial defect review and fixed every confirmed finding:
+  criticals (password/protected-field capture now suppressed via a fail-open SEC
+  signal from the UIA worker; encrypted-append no longer overwrites a day on a
+  decrypt failure; encryption-toggle lifecycle is atomic with rollback), the
+  highs, and all mediums/lows (paste double-record, idle-lock re-arm, bounded
+  day-by-day recall memory, off-thread facet rescans, culture-invariant
+  date formatting, stale-entry/startup fixes, a process-wide exception net). Then
+  wired the Library into the tools: right-click an entry for **Find related /
+  Review this entry / Save as snippet**, added **ClearSensitive()** on lock
+  (idle, manual, and Windows lock/sign-out), and shipped the **Phase 8 "What's
+  next"** tab. Verified here: builds clean (~259 KB); 52/52 logic self-tests pass
+  (incl. new encrypted-append data-loss tests); all dialogs + `LibraryPanel`
+  construct. Content-level behaviour (capture, AI round-trip, real-vault
+  encryption/retention) still needs physical use.
 
 - **2026-12-03** — **Phases 5–7 built and wired** (all 8 phases now in the app).
   22 new modules compile with a backward-compatible `MarkdownStore` encryption

@@ -3,17 +3,21 @@
 A visible, consent-first Windows text recorder in a **single `.exe`**.
 
 You press **Record**. From then until you press **Stop**, it reconstructs the
-text you type across your applications and writes it to plain **Markdown files**
-on your own PC. For every block of text it also saves:
+text you type across your applications and writes it to **Markdown files** on
+your own PC (optionally encrypted at rest). For every block of text it also
+saves:
 
 - the **application** you typed in (e.g. `chrome.exe`, `Code.exe`),
 - the **window title**, and
 - the **active website** (host + path) when that application is a browser.
 
-Copy / cut / paste text is recorded too. You review everything in the app's
-**Library** tab, which reads the Markdown files directly.
+Copy / cut / paste text is recorded too, and text that arrives without
+keystrokes (paste, autocomplete) is picked up by an out-of-process field reader.
+You review, search and reuse everything in the app's **Library** tab, which
+reads your captures directly.
 
-Nothing is uploaded. There is no network code in the app.
+Nothing is uploaded. The only network path is an **optional, off-by-default**
+AI review you configure locally and approve per request.
 
 ## Build (one exe)
 
@@ -30,71 +34,111 @@ or
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-This produces `TypingRecorder.exe` (~30 KB) next to the script. Copy that one
+This produces `TypingRecorder.exe` (~260 KB) next to the script. Copy that one
 file anywhere and run it.
 
 ## Use
 
 1. Run `TypingRecorder.exe`.
-2. Read the monitoring agreement and click **Agree & continue**.
+2. Read the monitoring agreement and click **Agree and continue**.
 3. Click **Record**. The dot turns red and the header shows the app/site you are
    currently typing in.
 4. Type in any app. Captured blocks stream into the **Live** tab and are saved.
-5. Open the **Library** tab to read the saved Markdown (one file per day).
+5. Open the **Library** tab to search your captures; right-click an entry for
+   **Copy**, **Open day file**, **Find related…**, **Review this entry…**, and
+   **Save as snippet**.
 6. Click **Stop** to end recording. **Open data folder** shows the files.
 
-Captures are saved under:
+The window closes to the system tray and keeps running; use the tray menu (or
+**Tools → Lock now**) to stop and hide. Captures are saved under:
 
 ```
-Documents\TypingRecorder\captures\YYYY-MM-DD.md
+Documents\TypingRecorder\captures\YYYY-MM-DD.md        (plaintext, default)
+Documents\TypingRecorder\captures\YYYY-MM-DD.md.enc    (if encryption is on)
 ```
+
+## Tabs
+
+| Tab | What it shows |
+| --- | --- |
+| **Live** | Captured blocks as they stream in during a recording session. |
+| **Library** | Searchable history (filter/group by app, site, day; pin, delete-with-undo, restore, purge) with per-entry tool shortcuts. |
+| **What's next** | An honest, static list of what is shipped vs. planned. Nothing here records, uploads, or runs AI. |
+| **Diagnostics** | Live "capturing vs skipped (why)" per app and session counters. |
+
+## Tools (right-click an entry, or the **Tools** button)
+
+- **Review** — read back a day (or one entry); optional AI grammar review that is
+  **off by default**, uses a key you set locally, and shows a preview with fresh
+  consent per request.
+- **Find related** — keyword recall across your history; seed it from a specific
+  entry to find similar past prompts (never auto-inserted anywhere).
+- **Snippets** — save and reuse useful text; redaction and length limits are
+  applied when a snippet is saved.
+- **Privacy & data** — optional local (DPAPI-wrapped) encryption with a readable
+  export, backup / import, retention, trash / restore.
+- **Lock now** — stop recording, wipe shown text, hide to tray.
 
 ## What it deliberately does *not* do
 
 - It never starts recording on its own — only after you press Record.
 - **Password and Windows credential windows are skipped** before any text is
-  read (so secrets aren't recorded). Password-manager windows are skipped too.
+  read (the keystroke hook is told to pause on protected / password fields, with
+  a fail-open signal so capture is never silently stuck off).
 - URL **query strings and fragments are dropped** — only scheme/host/path are
   stored — so tokens some sites put in the URL aren't written to disk.
-- No upload, no cloud, no telemetry, no AI inference.
+- No background collector, no telemetry, no clipboard polling, no automatic AI
+  inference. The AI path runs only when you ask for it, one request at a time.
 
 ## How it works (files in `src/`)
 
 | File | Role |
 | --- | --- |
-| `GlobalKeyboardCapture.cs` | Low-level keyboard hook (`WH_KEYBOARD_LL`); reconstructs typed text per app with `ToUnicodeEx` (layout-correct). Reports copy/cut/paste as clipboard events. |
+| `GlobalKeyboardCapture.cs` | Low-level keyboard hook (`WH_KEYBOARD_LL`); reconstructs typed text per app with `ToUnicodeEx` (layout-correct). Pauses on protected fields. |
 | `ActiveContext.cs` | Background poller for the active app, window title, and — for browsers — the address-bar URL via UI Automation. |
-| `MarkdownStore.cs` | Writes daily Markdown files; wraps captured text in a backtick fence sized so untrusted text can't break the document. |
-| `Program.cs` | WinForms UI: consent dialog, Record/Stop, live feed, file-backed library. |
+| `FocusedFieldReader.cs` / `FieldWorkerHost.cs` / `FieldSnapshotClient.cs` | Out-of-process UI Automation field reader (same exe, `--field-worker`) that captures non-keystroke text and signals protected fields. |
+| `ClipboardWatch.cs` | Copy / cut / paste capture. |
+| `CaptureReconciler.cs` | Groups a typing/paste burst into one session entry; folds pastes so nothing is double-recorded. |
+| `Redaction.cs` | Masks obvious secrets before anything is written. |
+| `MarkdownStore.cs` / `CaptureProtection.cs` | Daily Markdown writer with a dynamic backtick fence; optional AES-256-CBC + HMAC encryption with a DPAPI-wrapped key (plaintext is the default). |
+| `CaptureIndex.cs` / `LibraryPanel.cs` | Rebuildable search index and the Library UI. |
+| `RecallEngine.cs` / `RecallService.cs` / `ReviewForm.cs` / `SnippetLibrary.cs` | Recall, review, and snippet tools. |
+| `AiClient.cs` / `AiSettingsForm.cs` | Optional cloud AI review (off by default, local key, per-request preview + consent). |
+| `StartupManager.cs` / `TrayIcon.cs` / `SingleInstanceGuard.cs` | Tray residency, optional start-with-Windows, single-instance guard. |
+| `Program.cs` | WinForms UI: consent, Record/Stop, tabs, tools, lock. |
 
-## Status
+## Status (evidence discipline)
 
-Verified here (with automated UI Automation driving):
+Every claim here is labelled by how it was verified. "Tested here" means on this
+machine with the automated harness; "needs physical use" means it could not be
+exercised by automation.
 
-- Builds to a single `TypingRecorder.exe` with the in-box compiler.
-- Full UI flow works: consent dialog → **Agree and continue** → main window →
-  **Record** toggles to **Stop**. Pressing Record installs the global keyboard
-  hook with no error (`SetWindowsHookEx` returns a valid handle).
-- Markdown writer verified with real data, including the dynamic backtick-fence
-  that stops captured text (even text containing ```` ```` ) from breaking the
-  document.
+**Tested here**
 
-Two bugs were found and fixed during verification:
+- Builds to a single `TypingRecorder.exe` (~260 KB) with the in-box compiler.
+- 52 logic self-tests pass: Markdown seam (plaintext + encrypted), encryption
+  round-trip / tamper-detection / wrong-key, encrypted-append data-loss
+  protection, recall ranking, proofreading, JSON, retention preview/commit.
+- All dialogs and the `LibraryPanel` construct without error (form smoke test),
+  including the per-entry tool wiring and `ClearSensitive()` on lock.
+- Full UI flow works: consent → **Agree and continue** → main window → **Record**
+  toggles to **Stop**; the global keyboard hook installs cleanly and the
+  `--field-worker` child process spawns on Record and exits on Stop.
 
-- Controls exposed only as generic `Pane` to accessibility tools — added the
-  Common-Controls v6 manifest dependency so visual styles and proper UI
-  Automation roles apply.
-- The consent button label "Agree & continue" had its `&` eaten as a WinForms
-  mnemonic (rendered "Agree  continue") — changed to "Agree and continue".
+**Needs physical use (automation can't reach it here)**
 
-**Not yet confirmed — needs real physical typing:** live keystroke → Markdown
-capture could not be exercised in this automated environment because it does not
-deliver *synthetic* keyboard input (tested: neither `SendInput` nor WScript
-`SendKeys` reached a low-level keyboard hook, though the hook installs fine).
-Only physical keystrokes reach the hook. Browser-URL reads (per browser family)
-and clipboard copy/cut/paste capture are unconfirmed for the same reason.
+- Live keystroke → Markdown capture, and the field/clipboard content path. This
+  environment does not deliver *synthetic* keyboard input to low-level hooks
+  (confirmed: neither `SendInput` nor `SendKeys` reached a raw hook), so only
+  physical typing exercises capture.
+- Per-browser URL reads across browser families.
+- AI review with a real provider key (round-trip, limits, cancel-on-lock).
+- Encryption round-trip and retention deletes against a real on-disk vault over
+  time (the logic is self-tested on synthetic fixtures).
+- The per-user installer, start-with-Windows, and tray behaviour on a clean
+  machine.
 
-To confirm it yourself in ~20 seconds: run the exe, Agree, press **Record**,
+To confirm capture yourself in ~20 seconds: run the exe, Agree, press **Record**,
 physically type a sentence in Notepad/VS Code/a browser and press Enter, then
 open the **Library** tab (or **Open data folder**) — your text should appear in
-today's `.md` file, tagged with the app and site.
+today's file, tagged with the app and site.

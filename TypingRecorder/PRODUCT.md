@@ -52,7 +52,7 @@ no per-app picker, no tokens — a single agreement covers it, exactly as asked.
 hook (`WH_KEYBOARD_LL`, no admin), from which text is reconstructed per
 foreground app. The active app and window title come from the foreground window;
 the active website comes from the browser's address bar via UI Automation. All
-of it lands in daily Markdown files the UI reads back. It ships as one ~30 KB
+of it lands in daily Markdown files the UI reads back. It ships as one ~260 KB
 `.exe` that depends only on the .NET Framework built into Windows 10/11.
 
 Coverage delivered:
@@ -64,35 +64,53 @@ Coverage delivered:
 - **Grouping** — each entry is headed `time · app · site`, so the log groups by
   application and site; chronological daily files.
 
+## Where it stands now (all 8 phases built & wired)
+
+Since the first cut, the feature layers are implemented in the one exe: the
+out-of-process UIA **field reader** (non-keystroke text + protected-field
+signal), **clipboard** capture, **session reconciliation**, a searchable
+**Library** with per-entry tool shortcuts, **Review / Find related / Snippets**
+tools, optional **DPAPI encryption** with readable export, **backup / import /
+retention / trash-restore**, **tray residency / start-with-Windows /
+single-instance / close-to-tray**, an optional **off-by-default AI review**
+(local key, per-request preview + consent), **idle / manual lock** with
+clear-on-lock, and a labelled **"What's next"** tab for deferred work.
+
 ## Honest gaps / pending for full v1
 
 These are the real "where it stands" items, kept deliberately separate from the
 "done" list:
 
 1. **End-to-end capture is unverified on a live desktop.** Build, full UI flow
-   (consent → Record/Stop), hook installation, and the Markdown writer are all
-   tested. Actual keystroke→file capture could not be exercised by automation:
-   this environment does not deliver synthetic keyboard input to low-level hooks
-   (confirmed — neither `SendInput` nor `SendKeys` reached a raw hook logger,
-   though the hook installs cleanly). Only physical typing reaches it, so live
-   capture and per-browser URL reads still need a real interactive session.
-2. **"Text input values / autocomplete" is approximated, not guaranteed.** The
-   keyboard-reconstruction path captures what you *type*; it does not read field
-   contents that arrive without keystrokes (dictation, IME composition, JS
-   autofill, drag-drop). A UI-Automation value read per focused field would close
-   this — it's the obvious next increment and the old repo already has code for
-   it (`FocusedFieldCapture.cs`).
+   (consent → Record/Stop), hook installation, field-worker spawn/exit, the
+   Markdown writer (plaintext + encrypted), and 52 logic self-tests are all
+   tested here. Actual keystroke→file capture could not be exercised by
+   automation: this environment does not deliver synthetic keyboard input to
+   low-level hooks (confirmed — neither `SendInput` nor `SendKeys` reached a raw
+   hook logger, though the hook installs cleanly). Only physical typing reaches
+   it, so live capture, the field/clipboard content path, and per-browser URL
+   reads still need a real interactive session.
+2. **"Text input values / autocomplete"** now has a real path: an out-of-process
+   UI-Automation value read per focused field (`FocusedFieldReader.cs` +
+   `FieldWorkerHost.cs`), reconciled against keystrokes so nothing is
+   double-recorded. Its *content* accuracy still needs physical use to confirm;
+   full IME/CJK composition capture remains the weakest case.
 3. **Browser URL coverage** is solid for Chromium/Edge/Brave (exact address-bar
    name) and best-effort for Firefox/others via a fallback scan.
-4. **Paragraph/session segmentation** is currently idle/Enter-based chunking, not
-   semantic paragraphs.
-5. **Encryption vs. plain Markdown.** Per the request, captures are plain `.md`
-   for readability. If these files should be protected at rest, add local
-   (DPAPI) encryption with a readable export — not yet done.
-6. **Persistence/packaging:** no installer, no auto-start, no tray icon yet. It's
-   a portable single exe you run on demand.
-7. **EGM validation** (the design/review workflow in the old repo) has not been
-   re-run against this clean build; worth doing before calling v1 complete.
+4. **Paragraph/session segmentation** is idle/Enter-based chunking, not semantic
+   paragraphs.
+5. **Encryption** is implemented: optional AES-256-CBC + HMAC with a
+   DPAPI-wrapped key and a readable decrypt/export; plaintext stays the default
+   for readability. Round-trip is self-tested on synthetic fixtures; a long-lived
+   real-vault round-trip still wants physical use.
+6. **Packaging:** tray residency, start-with-Windows (off by default),
+   single-instance, close-to-tray, and a per-user installer source exist; a clean
+   signed install on a fresh machine is not yet independently verified. No
+   code-signing certificate is claimed.
+7. **AI review** round-trip with a real provider key (limits, cancel-on-lock) is
+   untested — the path is wired and off by default.
+8. **EGM artifacts** live in `docs/designs`; the design/review workflow should be
+   re-run against the current build before calling v1 complete.
 
 ## Safety posture (kept, not bypassed)
 
