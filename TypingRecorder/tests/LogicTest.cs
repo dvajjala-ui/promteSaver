@@ -347,6 +347,124 @@ namespace TypingRecorder {
                 foreach (string f in Directory.GetFiles(cap, rtDay + ".md*")) { try { File.Delete(f); } catch { } }
             } catch (Exception e) { Check("roundtrip (no exception)", false, e.GetType().Name + ": " + e.Message); }
 
+            // ---------------- CaptureReconciler (what becomes one saved entry) ----------------
+            // Fully deterministic: every feed + Tick takes an explicit timestamp and commit
+            // is an injected callback, so we assert on the exact emitted CaptureRecords.
+            try {
+                DateTime T = new DateTime(2020, 1, 1, 12, 0, 0, DateTimeKind.Local);
+
+                // typed-only session finalizes once on idle, tagged "typed".
+                {
+                    List<CaptureRecord> rec = new List<CaptureRecord>();
+                    CaptureReconciler rc = new CaptureReconciler(delegate(CaptureRecord r) { rec.Add(r); });
+                    rc.FeedKeystroke(T, "notepad", "t", null, null, "hello", false);
+                    rc.Tick(T.AddMilliseconds(5000));
+                    Check("recon typed commits once", rec.Count == 1 && rec[0].Text == "hello" && rec[0].Via == "typed",
+                          "count=" + rec.Count + (rec.Count > 0 ? " via=" + rec[0].Via : ""));
+                    Check("recon typed stats", rc.Stats.KeystrokeOnly == 1 && rc.Stats.SessionsCommitted == 1, null);
+                }
+
+                // AI-site Enter finalizes immediately (one entry per message).
+                {
+                    List<CaptureRecord> rec = new List<CaptureRecord>();
+                    CaptureReconciler rc = new CaptureReconciler(delegate(CaptureRecord r) { rec.Add(r); });
+                    rc.FeedKeystroke(T, "chrome", "t", "chatgpt.com", "/", "ask", true);
+                    Check("recon AI-enter commits immediately", rec.Count == 1 && rec[0].Text == "ask\n" && rec[0].Via == "typed (enter)",
+                          "count=" + rec.Count + (rec.Count > 0 ? " via=" + rec[0].Via : ""));
+                }
+
+                // Non-AI Enter is a soft break: no commit until idle; the '\n' is kept.
+                {
+                    List<CaptureRecord> rec = new List<CaptureRecord>();
+                    CaptureReconciler rc = new CaptureReconciler(delegate(CaptureRecord r) { rec.Add(r); });
+                    rc.FeedKeystroke(T, "notepad", "t", null, null, "line", true);
+                    Check("recon non-AI enter waits", rec.Count == 0, "count=" + rec.Count);
+                    rc.Tick(T.AddMilliseconds(5000));
+                    Check("recon non-AI enter commits on idle", rec.Count == 1 && rec[0].Text == "line\n", "count=" + rec.Count);
+                }
+
+                // A UIA field snapshot supersedes the reconstructed typing.
+                {
+                    List<CaptureRecord> rec = new List<CaptureRecord>();
+                    CaptureReconciler rc = new CaptureReconciler(delegate(CaptureRecord r) { rec.Add(r); });
+                    ContextSnapshot ctx = new ContextSnapshot("chrome", "t", "github.com", "/x");
+                    rc.FeedKeystroke(T, "chrome", "t", "github.com", "/x", "helo", false);
+                    rc.FeedFieldSnapshot(T.AddMilliseconds(100), "chrome", "hello world", "fid1", ctx);
+                    rc.Tick(T.AddMilliseconds(6000));
+                    Check("recon field supersedes typing", rec.Count == 1 && rec[0].Text == "hello world" && rec[0].Via.StartsWith("field"),
+                          "count=" + rec.Count + (rec.Count > 0 ? " via=" + rec[0].Via : ""));
+                    Check("recon field stats", rc.Stats.FieldSuperseded == 1 && rc.Stats.KeystrokeOnly == 0, null);
+                }
+
+                // A pending paste is folded into a same-episode field snapshot (ONE record).
+                {
+                    List<CaptureRecord> rec = new List<CaptureRecord>();
+                    CaptureReconciler rc = new CaptureReconciler(delegate(CaptureRecord r) { rec.Add(r); });
+                    ContextSnapshot ctx = new ContextSnapshot("chrome", "t", "github.com", "/x");
+                    rc.FeedClipboard(T, "PASTE", "PASTED", ctx);
+                    rc.FeedFieldSnapshot(T.AddMilliseconds(100), "chrome", "before PASTED after", "fid2", ctx);
+                    rc.Tick(T.AddMilliseconds(6000));
+                    Check("recon paste folded into field", rec.Count == 1 && rec[0].Text == "before PASTED after", "count=" + rec.Count);
+                    Check("recon paste folded via", rec.Count == 1 && rec[0].Via.IndexOf("incl. paste", StringComparison.Ordinal) >= 0,
+                          rec.Count > 0 ? rec[0].Via : "-");
+                    Check("recon paste folded stats", rc.Stats.PastesFolded == 1 && rc.Stats.StandalonePaste == 0, null);
+                }
+
+                // A paste with no field snapshot is written on its own on idle.
+                {
+                    List<CaptureRecord> rec = new List<CaptureRecord>();
+                    CaptureReconciler rc = new CaptureReconciler(delegate(CaptureRecord r) { rec.Add(r); });
+                    rc.FeedClipboard(T, "PASTE", "PASTED", new ContextSnapshot("notepad", "t", null, null));
+                    rc.Tick(T.AddMilliseconds(6000));
+                    Check("recon standalone paste", rec.Count == 1 && rec[0].Text == "PASTED" && rec[0].Via == "paste",
+                          "count=" + rec.Count + (rec.Count > 0 ? " via=" + rec[0].Via : ""));
+                    Check("recon standalone paste stat", rc.Stats.StandalonePaste == 1, null);
+                }
+
+                // Copy / cut commit immediately and independently of the typing session.
+                {
+                    List<CaptureRecord> rec = new List<CaptureRecord>();
+                    CaptureReconciler rc = new CaptureReconciler(delegate(CaptureRecord r) { rec.Add(r); });
+                    rc.FeedClipboard(T, "COPY", "COPIED", new ContextSnapshot("notepad", "t", null, null));
+                    rc.FeedClipboard(T.AddMilliseconds(10), "CUT", "CUTTX", new ContextSnapshot("notepad", "t", null, null));
+                    Check("recon copy immediate", rec.Count == 2 && rec[0].Via == "copy" && rec[0].Text == "COPIED", "count=" + rec.Count);
+                    Check("recon cut immediate", rec.Count == 2 && rec[1].Via == "cut" && rec[1].Text == "CUTTX", null);
+                }
+
+                // A late field snapshot for a just-finalized episode is dropped (double-record guard).
+                {
+                    List<CaptureRecord> rec = new List<CaptureRecord>();
+                    CaptureReconciler rc = new CaptureReconciler(delegate(CaptureRecord r) { rec.Add(r); });
+                    ContextSnapshot ctx = new ContextSnapshot("chrome", "t", "github.com", "/k");
+                    rc.FeedKeystroke(T, "chrome", "t", "github.com", "/k", "typed text", false);
+                    rc.Tick(T.AddMilliseconds(5000));                               // keystroke-only finalize (commit #1)
+                    rc.FeedFieldSnapshot(T.AddMilliseconds(5500), "chrome", "late field text", "fidK", ctx); // late
+                    rc.Tick(T.AddMilliseconds(6000));
+                    Check("recon late snapshot dropped", rec.Count == 1 && rc.Stats.LateSnapshotsDropped == 1,
+                          "count=" + rec.Count + " dropped=" + rc.Stats.LateSnapshotsDropped);
+                }
+
+                // Switching episodes finalizes the previous session.
+                {
+                    List<CaptureRecord> rec = new List<CaptureRecord>();
+                    CaptureReconciler rc = new CaptureReconciler(delegate(CaptureRecord r) { rec.Add(r); });
+                    rc.FeedKeystroke(T, "appA", "t", null, null, "aaa", false);
+                    rc.FeedKeystroke(T.AddMilliseconds(100), "appB", "t", null, null, "bbb", false);
+                    Check("recon episode switch finalizes prev", rec.Count == 1 && rec[0].Text == "aaa", "count=" + rec.Count);
+                    rc.Tick(T.AddMilliseconds(5200));
+                    Check("recon episode switch commits both", rec.Count == 2 && rec[1].Text == "bbb", "count=" + rec.Count);
+                }
+
+                // Whitespace-only typing produces no entry.
+                {
+                    List<CaptureRecord> rec = new List<CaptureRecord>();
+                    CaptureReconciler rc = new CaptureReconciler(delegate(CaptureRecord r) { rec.Add(r); });
+                    rc.FeedKeystroke(T, "notepad", "t", null, null, "   ", false);
+                    rc.Tick(T.AddMilliseconds(5000));
+                    Check("recon whitespace not committed", rec.Count == 0, "count=" + rec.Count);
+                }
+            } catch (Exception e) { Check("recon (no exception)", false, e.GetType().Name + ": " + e.Message); }
+
             // ---------------- process-name resolution (hook hot path) ----------------
             try {
                 Check("procname strips dir + .exe", ProcessNames.Strip("C:\\Windows\\System32\\notepad.exe") == "notepad", null);
