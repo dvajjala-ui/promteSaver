@@ -21,9 +21,17 @@ namespace TypingRecorder {
             new Regex(
                 @"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED) )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED) )?PRIVATE KEY-----|$)",
                 RegexOptions.None, MatchTimeout),
-            // Well-known token shapes: OpenAI, Groq, GitHub, AWS access key id.
+            // Well-known token shapes: OpenAI, Groq, GitHub, AWS access key id,
+            // Google API key, Slack token, Stripe secret/restricted live|test key.
+            // All have distinctive prefixes, so false positives on ordinary text are
+            // very unlikely.
             new Regex(
-                @"\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16})\b",
+                @"\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,})\b",
+                RegexOptions.None, MatchTimeout),
+            // JSON Web Tokens: three base64url segments, the header always starting
+            // "eyJ" (base64 of '{"'). Distinctive enough to mask safely.
+            new Regex(
+                @"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
                 RegexOptions.None, MatchTimeout),
             // Authorization headers.
             new Regex(
