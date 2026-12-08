@@ -37,6 +37,28 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 This produces `TypingRecorder.exe` (~260 KB) next to the script. Copy that one
 file anywhere and run it.
 
+## Test
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tests\run-tests.ps1
+```
+
+This compiles the whole of `src\` together with each test harness (same in-box
+compiler and references as `build.ps1`) and runs them:
+
+- **LogicTest** — headless logic self-tests: AES+HMAC crypto (round-trip, tamper,
+  wrong key), the Markdown storage seam (plaintext + encrypted) and
+  encrypted-append data-loss protection, recall ranking, offline proofreading,
+  secret redaction, backup import (masking + idempotency), the
+  `Append` → `Parse` round-trip on adversarial bodies, and process-name
+  resolution.
+- **FormTest** — constructs every dialog and the Library panel offscreen (needs
+  an interactive desktop; pass `-NoForms` to skip on a headless box).
+
+The tests write only throwaway dated day files under `Documents\TypingRecorder`
+and delete them again. `build.ps1` only compiles `src\*.cs`, so the test files
+are never part of the shipped exe.
+
 ## Use
 
 1. Run `TypingRecorder.exe`.
