@@ -66,6 +66,15 @@ namespace TypingRecorder {
 
         ContextMenuStrip menu;
         ToolStripMenuItem menuCopy, menuOpen, menuPin, menuDelete, menuRestore, menuPurge;
+        ToolStripMenuItem menuRelated, menuReview, menuSnippet;
+
+        // Raised (on the UI thread) when the user picks one of the per-entry "connect
+        // to the Phase 5-7 tools" actions on the selected entry. The host (MainForm)
+        // owns the tool windows + the snippet library, so the panel only surfaces the
+        // request; a null subscriber simply means the action is a no-op.
+        internal event Action<EntryMeta> FindRelatedRequested;
+        internal event Action<EntryMeta> ReviewEntryRequested;
+        internal event Action<EntryMeta> SaveSnippetRequested;
 
         // -- paint resources (disposed on Dispose) ------------------------------
         SolidBrush brushList, brushSel, brushGroup, brushHeader;
@@ -313,8 +322,15 @@ namespace TypingRecorder {
             menuDelete = new ToolStripMenuItem("Delete"); menuDelete.Click += new EventHandler(OnDelete);
             menuRestore = new ToolStripMenuItem("Restore"); menuRestore.Click += new EventHandler(OnRestore);
             menuPurge = new ToolStripMenuItem("Delete permanently"); menuPurge.Click += new EventHandler(OnPurge);
+            menuRelated = new ToolStripMenuItem("Find related…"); menuRelated.Click += new EventHandler(OnFindRelated);
+            menuReview = new ToolStripMenuItem("Review this entry…"); menuReview.Click += new EventHandler(OnReviewEntry);
+            menuSnippet = new ToolStripMenuItem("Save as snippet"); menuSnippet.Click += new EventHandler(OnSaveSnippet);
             menu.Items.Add(menuCopy);
             menu.Items.Add(menuOpen);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(menuRelated);
+            menu.Items.Add(menuReview);
+            menu.Items.Add(menuSnippet);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(menuPin);
             menu.Items.Add(menuDelete);
@@ -738,6 +754,20 @@ namespace TypingRecorder {
             });
         }
 
+        // Called when the app locks (idle auto-lock, manual "Lock now", or Windows
+        // lock/sign-out): wipe the full-text detail pane and drop the selection so the
+        // hidden window holds no captured body text if it is restored before the next
+        // query. The metadata row snapshot (titles/apps/hosts) is left for the next
+        // query to refresh; the genuinely sensitive view is the decrypted body.
+        internal void ClearSensitive() {
+            try {
+                detailGen++;                                  // cancel any in-flight body load
+                if (list != null) { try { list.SelectedIndices.Clear(); } catch { } }
+                if (detail != null) detail.Text = "";          // wipe the decrypted body
+                if (menu != null) { try { menu.Close(); } catch { } }
+            } catch { }
+        }
+
         void UpdateActionStates() {
             EntryMeta e = SelectedEntry();
             EntryState st = SelectedState();
@@ -778,6 +808,13 @@ namespace TypingRecorder {
             bool has = entry != null;
             menuCopy.Enabled = has;
             menuOpen.Enabled = has;
+            // Tool shortcuts make sense on live entries; hide them while viewing Trash.
+            menuRelated.Visible = !trashMode;
+            menuReview.Visible = !trashMode;
+            menuSnippet.Visible = !trashMode;
+            menuRelated.Enabled = has;
+            menuReview.Enabled = has;
+            menuSnippet.Enabled = has;
             menuPin.Visible = !trashMode;
             menuDelete.Visible = !trashMode;
             menuRestore.Visible = trashMode;
@@ -794,6 +831,22 @@ namespace TypingRecorder {
         // ===================================================================
         void OnCopy(object sender, EventArgs e) { DoCopy(); }
         void OnOpen(object sender, EventArgs e) { DoOpen(); }
+
+        // Per-entry tool shortcuts: hand the selected entry to the host, which owns the
+        // Review/Recall windows and the snippet library. No body I/O happens here.
+        void OnFindRelated(object sender, EventArgs e) {
+            EntryMeta sel = SelectedEntry();
+            if (sel != null && FindRelatedRequested != null) FindRelatedRequested(sel);
+        }
+        void OnReviewEntry(object sender, EventArgs e) {
+            EntryMeta sel = SelectedEntry();
+            if (sel != null && ReviewEntryRequested != null) ReviewEntryRequested(sel);
+        }
+        void OnSaveSnippet(object sender, EventArgs e) {
+            EntryMeta sel = SelectedEntry();
+            if (sel != null && SaveSnippetRequested != null) SaveSnippetRequested(sel);
+        }
+
         void OnPin(object sender, EventArgs e) { DoPin(); }
         void OnDelete(object sender, EventArgs e) { DoDelete(); }
         void OnRestore(object sender, EventArgs e) { DoRestore(); }

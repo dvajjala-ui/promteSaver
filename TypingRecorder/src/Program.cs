@@ -228,6 +228,10 @@ namespace TypingRecorder {
             captureIndex = new CaptureIndex(MarkdownStore.CaptureDir, indexDir);
             libraryPanel = new LibraryPanel(captureIndex);
             snippets = new SnippetLibrary(indexDir);
+            // Per-entry library shortcuts into the Phase 5-7 tools (right-click an entry).
+            libraryPanel.FindRelatedRequested += OnLibraryFindRelated;
+            libraryPanel.ReviewEntryRequested += OnLibraryReviewEntry;
+            libraryPanel.SaveSnippetRequested += OnLibrarySaveSnippet;
             capture = new GlobalKeyboardCapture(OnChunk, OnGap);
 
             BuildUi();
@@ -742,7 +746,10 @@ namespace TypingRecorder {
         void OnSessionSwitch(object sender, SessionSwitchEventArgs e) {
             // Privacy: stop recording when the desktop locks or the user signs out.
             if (e.Reason == SessionSwitchReason.SessionLock || e.Reason == SessionSwitchReason.SessionLogoff) {
-                try { BeginInvoke((MethodInvoker)delegate { if (recording) StopRecording(); }); } catch { }
+                try { BeginInvoke((MethodInvoker)delegate {
+                    if (recording) StopRecording();
+                    if (libraryPanel != null) libraryPanel.ClearSensitive(); // wipe shown body text
+                }); } catch { }
             } else if (e.Reason == SessionSwitchReason.SessionUnlock) {
                 // Re-arm idle-lock after the user unlocks Windows (covers unlocking
                 // without reopening the app window).
@@ -776,6 +783,71 @@ namespace TypingRecorder {
             try { using (var f = new SnippetsForm(snippets)) f.ShowDialog(this); }
             catch (Exception e) { ToolError(e); }
         }
+
+        // -- per-entry library shortcuts (right-click an entry in the Library) ----
+        // "Find related": seed Recall with the entry's own text, same-site boost, and
+        // exclude the seed itself. The body read happens here (host side), not in the panel.
+        void OnLibraryFindRelated(EntryMeta entry) {
+            if (entry == null) return;
+            string body = null;
+            try { body = captureIndex.GetBody(entry); } catch { }
+            RecallRequest seed = new RecallRequest();
+            seed.Text = body == null ? "" : body;
+            seed.SeedHost = entry.Host;
+            seed.ExcludeId = entry.EntryId;
+            seed.TopK = 0; // engine default
+            try { using (var f = new RecallForm(captureIndex, seed)) f.ShowDialog(this); }
+            catch (Exception e) { ToolError(e); }
+        }
+
+        // "Review this entry": open the single-entry Review window (AI off by default,
+        // preview + fresh consent per request handled inside ReviewForm).
+        void OnLibraryReviewEntry(EntryMeta entry) {
+            if (entry == null) return;
+            try { using (var f = new ReviewForm(captureIndex, entry)) f.ShowDialog(this); }
+            catch (Exception e) { ToolError(e); }
+        }
+
+        // "Save as snippet": copy the entry's current text into the local snippet
+        // library (redaction + clamp applied inside SnippetLibrary.Add).
+        void OnLibrarySaveSnippet(EntryMeta entry) {
+            if (entry == null || snippets == null) return;
+            string body = null;
+            try { body = captureIndex.GetBody(entry); } catch { }
+            if (string.IsNullOrEmpty(body)) {
+                MessageBox.Show(this, "This entry has no readable text to save as a snippet.",
+                    Program.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string title = SnippetTitle(entry, body);
+            string source = SnippetSource(entry);
+            try { snippets.Add(title, body, source); }
+            catch (Exception e) { ToolError(e); return; }
+            MessageBox.Show(this, "Saved to Snippets.\n\nOpen Tools → Snippets to reuse it.",
+                Program.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        // A short human label for a snippet made from a library entry: prefer the
+        // window title, else the first non-empty line of the body, capped.
+        static string SnippetTitle(EntryMeta entry, string body) {
+            string t = entry != null && entry.Title != null ? entry.Title.Trim() : "";
+            if (t.Length == 0 && body != null) {
+                string[] lines = body.Replace("\r", "").Split('\n');
+                for (int i = 0; i < lines.Length; i++) {
+                    string ln = lines[i].Trim();
+                    if (ln.Length > 0) { t = ln; break; }
+                }
+            }
+            if (t.Length == 0) t = "Saved from library";
+            return t.Length > 80 ? t.Substring(0, 80) : t;
+        }
+
+        // Where the snippet came from: the site host if present, else the app name.
+        static string SnippetSource(EntryMeta entry) {
+            if (entry == null) return "";
+            if (!string.IsNullOrEmpty(entry.Host)) return entry.Host;
+            return entry.App == null ? "" : entry.App;
+        }
         void OpenAiSettings() {
             try { using (var f = new AiSettingsForm()) f.ShowDialog(this); }
             catch (Exception e) { ToolError(e); }
@@ -801,6 +873,7 @@ namespace TypingRecorder {
 
         void LockNow() {
             try { if (recording) StopRecording(); } catch { }  // stop capture
+            try { if (libraryPanel != null) libraryPanel.ClearSensitive(); } catch { } // wipe any shown body text
             try { shownOnce = true; Hide(); } catch { }         // leave the screen (tray only)
             try { if (tray != null) tray.ShowFirstMinimizeHint(); } catch { }
         }
