@@ -5,6 +5,7 @@
 // content can break out of the document structure.
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 
@@ -41,7 +42,7 @@ namespace TypingRecorder {
         }
 
         static string FileForDay(DateTime whenLocal) {
-            return System.IO.Path.Combine(CaptureDir, whenLocal.ToString("yyyy-MM-dd") + ".md");
+            return System.IO.Path.Combine(CaptureDir, whenLocal.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".md");
         }
 
         /// <summary>Append one capture entry. Returns the single-line summary shown in the live feed.</summary>
@@ -51,7 +52,7 @@ namespace TypingRecorder {
             app = string.IsNullOrEmpty(app) ? "unknown" : app;
 
             var sb = new StringBuilder();
-            sb.Append("### ").Append(whenLocal.ToString("HH:mm:ss")).Append(" · ").Append(app);
+            sb.Append("### ").Append(whenLocal.ToString("HH:mm:ss", CultureInfo.InvariantCulture)).Append(" · ").Append(app);
             if (!string.IsNullOrEmpty(host)) {
                 sb.Append(" · ").Append(host);
                 if (!string.IsNullOrEmpty(path)) sb.Append(path);
@@ -62,7 +63,7 @@ namespace TypingRecorder {
             AppendFenced(sb, text);
             sb.Append('\n');
 
-            string dayKey = whenLocal.ToString("yyyy-MM-dd");
+            string dayKey = whenLocal.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             CaptureProtection cp = Protection;
             lock (Gate) {
                 EnsureDirs();
@@ -76,15 +77,24 @@ namespace TypingRecorder {
                     }
                 } else {
                     // Encrypted: read-decrypt the day, append, re-encrypt, write "<day>.md.enc".
+                    // Data-safety: distinguish "file absent" from "file present but unreadable".
+                    // If an existing ciphertext cannot be read/decrypted (transient lock, a
+                    // corrupt or half-written blob), we must NOT overwrite it — that would
+                    // replace the whole day with just this one entry and lose everything
+                    // already saved. Preserve the original and let the caller drop/retry.
                     string enc = System.IO.Path.Combine(CaptureDir, dayKey + ".md.enc");
                     string existing = "";
-                    try { if (File.Exists(enc)) existing = cp.DecryptString(File.ReadAllBytes(enc)); } catch { existing = ""; }
-                    string full = (existing.Length == 0) ? DayHeader(whenLocal) + sb.ToString() : existing + sb.ToString();
-                    WriteBytesAtomic(enc, cp.EncryptString(full));
+                    if (File.Exists(enc)) {
+                        existing = cp.DecryptString(File.ReadAllBytes(enc)); // throws -> caller preserves the file
+                        if (existing == null || existing.Length == 0) existing = DayHeader(whenLocal);
+                    } else {
+                        existing = DayHeader(whenLocal);
+                    }
+                    WriteBytesAtomic(enc, cp.EncryptString(existing + sb.ToString()));
                 }
             }
 
-            string summary = whenLocal.ToString("HH:mm:ss") + "  " + app;
+            string summary = whenLocal.ToString("HH:mm:ss", CultureInfo.InvariantCulture) + "  " + app;
             if (!string.IsNullOrEmpty(host)) summary += "  " + host;
             summary += "  [" + via + "]  " + OneLine(Clip(text, 80));
             return summary;
@@ -150,48 +160,90 @@ namespace TypingRecorder {
             catch { try { if (File.Exists(path)) File.Delete(path); } catch { } File.Move(tmp, path); }
         }
 
-        // Convert every plaintext day file to "<day>.md.enc"; flip Protection ON last
-        // so new Appends encrypt. The caller must quiesce capture first.
-        internal static void EncryptAllToEnc(Func<int, int, bool> onProgress) {
+        static string[] PlaintextDayFiles() {
+            if (!Directory.Exists(CaptureDir)) return new string[0];
+            string[] all = Directory.GetFiles(CaptureDir, "*.md");
+            var real = new List<string>();
+            foreach (string p in all)
+                if (p.EndsWith(".md", StringComparison.OrdinalIgnoreCase)) real.Add(p);
+            return real.ToArray();
+        }
+
+        internal static bool HasPlaintextDays() {
+            try { return PlaintextDayFiles().Length > 0; } catch { return false; }
+        }
+
+        internal static bool HasEncryptedDays() {
+            try { return Directory.Exists(CaptureDir) && Directory.GetFiles(CaptureDir, "*.md.enc").Length > 0; }
+            catch { return false; }
+        }
+
+        // Convert every plaintext day file to "<day>.md.enc". Each day is converted
+        // atomically: if any step fails the just-written ".enc" is rolled back and the
+        // plaintext ".md" kept, so a day is never represented by BOTH files. Protection
+        // is flipped ON only when every day converted cleanly and the run was not
+        // cancelled, so a partial or cancelled run leaves the plaintext captures visible
+        // and writable rather than silently shadowed by a one-entry ".enc".
+        // Returns the number of days NOT converted (0 = full success, Protection now ON);
+        // -1 if no key is available.
+        internal static int EncryptAllToEnc(Func<int, int, bool> onProgress) {
             CaptureProtection cp = Protection;
             if (cp == null) cp = CaptureProtection.Unlock(); // the key was just Enable()d
-            if (cp == null) return;
+            if (cp == null) return -1;
             lock (Gate) {
-                string[] mds = Directory.Exists(CaptureDir) ? Directory.GetFiles(CaptureDir, "*.md") : new string[0];
-                int total = mds.Length, done = 0;
+                string[] mds = PlaintextDayFiles();
+                int total = mds.Length, done = 0, failures = 0;
+                bool cancelled = false;
                 for (int i = 0; i < mds.Length; i++) {
+                    string encPath = mds[i] + ".enc";
+                    bool ok = false;
                     try {
                         string text = File.ReadAllText(mds[i], Encoding.UTF8);
-                        WriteBytesAtomic(mds[i] + ".enc", cp.EncryptString(text));
-                        File.Delete(mds[i]);
-                    } catch { }
+                        WriteBytesAtomic(encPath, cp.EncryptString(text));
+                        File.Delete(mds[i]); // if this throws, roll back below
+                        ok = true;
+                    } catch {
+                        try { if (File.Exists(encPath)) File.Delete(encPath); } catch { }
+                    }
+                    if (!ok) failures++;
                     done++;
-                    if (onProgress != null) { try { if (!onProgress(done, total)) break; } catch { } }
+                    if (onProgress != null) { try { if (!onProgress(done, total)) { cancelled = true; break; } } catch { } }
                 }
-                Protection = cp; // ON last
+                int notConverted = failures + (cancelled ? (total - done) : 0);
+                if (notConverted == 0 && !HasPlaintextDays()) Protection = cp; // ON only when fully clean
+                return notConverted;
             }
         }
 
         // Convert every "<day>.md.enc" back to a plaintext "<day>.md"; flip Protection
-        // OFF first so new Appends write plaintext. Caller then clears the key.
-        internal static void DecryptAllToMd(Func<int, int, bool> onProgress) {
+        // OFF first so new Appends write plaintext. A ".enc" that cannot be decrypted is
+        // left untouched (never deleted) so its captures stay recoverable; the caller
+        // must keep the key while any ".md.enc" remains. Returns the number of day files
+        // NOT converted (0 = full success).
+        internal static int DecryptAllToMd(Func<int, int, bool> onProgress) {
             CaptureProtection cp = Protection;
             if (cp == null) cp = CaptureProtection.Unlock();
             lock (Gate) {
                 Protection = null; // OFF first
-                if (cp == null) return;
+                if (cp == null) return -1;
                 string[] encs = Directory.Exists(CaptureDir) ? Directory.GetFiles(CaptureDir, "*.md.enc") : new string[0];
-                int total = encs.Length, done = 0;
+                int total = encs.Length, done = 0, failures = 0;
+                bool cancelled = false;
+                var enc = new UTF8Encoding(false);
                 for (int i = 0; i < encs.Length; i++) {
+                    bool ok = false;
                     try {
                         string text = cp.DecryptString(File.ReadAllBytes(encs[i]));
                         string md = encs[i].Substring(0, encs[i].Length - 4); // strip ".enc"
-                        using (var w = new StreamWriter(md, false, new UTF8Encoding(false))) w.Write(text);
-                        File.Delete(encs[i]);
+                        WriteBytesAtomic(md, enc.GetBytes(text));
+                        File.Delete(encs[i]); // only after the plaintext is safely written
+                        ok = true;
                     } catch { }
+                    if (!ok) failures++;
                     done++;
-                    if (onProgress != null) { try { if (!onProgress(done, total)) break; } catch { } }
+                    if (onProgress != null) { try { if (!onProgress(done, total)) { cancelled = true; break; } } catch { } }
                 }
+                return failures + (cancelled ? (total - done) : 0);
             }
         }
 
@@ -224,7 +276,7 @@ namespace TypingRecorder {
         }
 
         static string DayHeader(DateTime whenLocal) {
-            return "# Typing captures — " + whenLocal.ToString("dddd, dd MMMM yyyy") + "\n\n"
+            return "# Typing captures — " + whenLocal.ToString("dddd, dd MMMM yyyy", CultureInfo.InvariantCulture) + "\n\n"
                 + "Saved locally by TypingRecorder. Each entry is one block of text you typed or pasted, with the app and website it belongs to. Nothing here was uploaded.\n\n";
         }
 
@@ -240,7 +292,9 @@ namespace TypingRecorder {
             string fence = new string('`', fenceLen);
             sb.Append(fence).Append("text\n");
             sb.Append(text);
-            if (text.Length == 0 || text[text.Length - 1] != '\n') sb.Append('\n');
+            // Always emit the fence-terminator newline so the parser (which removes
+            // exactly one trailing line) round-trips text that itself ends in '\n'.
+            sb.Append('\n');
             sb.Append(fence).Append('\n');
         }
 

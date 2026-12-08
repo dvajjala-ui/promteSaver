@@ -359,28 +359,40 @@ namespace TypingRecorder {
 
             bool lo;
             Exception fail;
-            bool ok = RunEncryptConversion(want, out lo, out fail);
+            int notConv;
+            bool ok = RunEncryptConversion(want, out lo, out fail, out notConv);
 
-            if (ok) {
-                settings.EncryptAtRest = want;
-                SafeSave();
-                lockedOut = false;
-                SafeSettingsChanged();   // host: rebuild index, re-read protection state
-                ShowInfo(want
-                    ? "Your captures are now encrypted on this PC."
-                    : "Encryption is off. Your captures are readable again.");
-            } else if (lo) {
+            if (lo) {
+                // Vault key is present but can't be unwrapped on this account: the data
+                // stays encrypted and the toggle locks.
                 lockedOut = true;
-                SetCheckedSuppressed(chkEncrypt, true);  // data is still encrypted
                 ShowError("The encrypted data can't be unlocked on this Windows account, " +
                           "so it can't be changed here.");
-            } else if (fail != null) {
-                SetCheckedSuppressed(chkEncrypt, !want);
-                ShowError((want ? "Could not encrypt: " : "Could not decrypt: ") + Msg(fail));
             } else {
-                // Cancelled. The conversion is resumable; leave the setting unchanged.
-                SetCheckedSuppressed(chkEncrypt, !want);
-                ShowInfo("Cancelled. If some files were already converted, run it again to finish.");
+                // Drive the toggle and the saved setting from the real on-disk state, so a
+                // partial, cancelled or failed conversion can never leave them out of sync
+                // with what is actually encrypted (prevents a wedged toggle).
+                lockedOut = false;
+                bool enc = VaultIsEncrypted();
+                settings.EncryptAtRest = enc;
+                SafeSave();
+                SetCheckedSuppressed(chkEncrypt, enc);
+                SafeSettingsChanged();   // host: rebuild index, re-read protection state
+
+                if (ok) {
+                    ShowInfo(want
+                        ? "Your captures are now encrypted on this PC."
+                        : "Encryption is off. Your captures are readable again.");
+                } else if (fail != null) {
+                    ShowError((want ? "Could not encrypt: " : "Could not decrypt: ") + Msg(fail) +
+                              (enc ? "\n\nYour captures are kept encrypted; nothing was lost."
+                                   : "\n\nYour captures are unchanged and readable."));
+                } else {
+                    // Cancelled, or some files could not be converted; disk was left coherent.
+                    ShowInfo(enc
+                        ? "Stopped. Your captures are kept encrypted — run it again to turn encryption off."
+                        : "Stopped. Your captures are readable — run it again to encrypt them.");
+                }
             }
 
             ApplyLockedState();
@@ -390,9 +402,10 @@ namespace TypingRecorder {
         // determinate progress dialog with a cooperative Cancel. Returns true on
         // a clean completion; sets lockedOutResult when CaptureProtection reported
         // a locked-out vault, or failure for any other error.
-        bool RunEncryptConversion(bool enable, out bool lockedOutResult, out Exception failure) {
+        bool RunEncryptConversion(bool enable, out bool lockedOutResult, out Exception failure, out int notConverted) {
             lockedOutResult = false;
             failure = null;
+            notConverted = 0;
             encCancel = false;
 
             Form dlg = new Form();
@@ -457,15 +470,33 @@ namespace TypingRecorder {
 
             bool lo = false;
             Exception fail = null;
+            int notConv = 0;
             Thread t = new Thread(delegate() {
                 try {
                     if (enable) {
-                        CaptureProtection.Enable();              // create + wrap + persist key
-                        MarkdownStore.EncryptAllToEnc(onProgress); // convert; flips Protection last
+                        // Reuse a key left by an earlier interrupted enable rather than
+                        // throwing "already enabled"; otherwise create one.
+                        if (!CaptureProtection.KeyExists()) CaptureProtection.Enable();
+                        notConv = MarkdownStore.EncryptAllToEnc(onProgress); // flips Protection ON only when fully clean
+                        if (notConv != 0) {
+                            // Partial, cancelled or failed: roll back to a clean plaintext
+                            // state so the toggle is never wedged half-encrypted. Only drop
+                            // the key once no encrypted day remains.
+                            try { MarkdownStore.DecryptAllToMd(null); } catch { }
+                            if (!MarkdownStore.HasEncryptedDays()) {
+                                try { CaptureProtection cpr = CaptureProtection.Unlock(); if (cpr != null) cpr.Disable(); } catch { }
+                            }
+                        }
                     } else {
                         CaptureProtection cp = CaptureProtection.Unlock(); // throws if locked-out
-                        MarkdownStore.DecryptAllToMd(onProgress);
-                        if (cp != null) cp.Disable();            // clear Protection + delete key
+                        notConv = MarkdownStore.DecryptAllToMd(onProgress);
+                        if (cp != null && notConv == 0 && !MarkdownStore.HasEncryptedDays()) {
+                            cp.Disable();                        // clear Protection + delete key
+                        } else if (cp != null && MarkdownStore.HasEncryptedDays()) {
+                            // Some day(s) could not be decrypted: keep the key (so they stay
+                            // recoverable) and keep the vault coherently encrypted.
+                            MarkdownStore.Protection = cp;
+                        }
                     }
                 } catch (CaptureProtectionException e) {
                     lo = true; fail = e;
@@ -485,7 +516,14 @@ namespace TypingRecorder {
 
             lockedOutResult = lo;
             failure = fail;
-            return !encCancel && fail == null && !lo;
+            notConverted = notConv;
+            return fail == null && !lo && notConv == 0;
+        }
+
+        // True when new captures will be encrypted (a usable key is active). Used to
+        // reconcile the toggle/setting with the real on-disk state after a conversion.
+        bool VaultIsEncrypted() {
+            try { return MarkdownStore.Protection != null; } catch { return false; }
         }
 
         // On open: if the vault key exists but can't be unwrapped on this account,

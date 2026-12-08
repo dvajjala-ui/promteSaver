@@ -115,9 +115,20 @@ namespace TypingRecorder {
         readonly Timer idleTimer;
         readonly string ownProcessName;
 
+        // ToUnicodeEx wFlags bit 2: reconstruct the character WITHOUT changing the
+        // kernel keyboard state, so our hook never consumes the dead-key / AltGr
+        // composition the foreground app is about to use (Windows 10 1607+).
+        const uint TU_NOCHANGE = 0x4;
+
         IntPtr hook = IntPtr.Zero;
         bool enabled;
         bool disposed;
+
+        // Set by the out-of-process UIA field worker (via the host) when focus is on a
+        // password / protected field. While true, keystrokes are neither buffered nor
+        // recorded, and anything buffered just before we learned is discarded. This is
+        // the keystroke-path counterpart to the field worker refusing to read the value.
+        volatile bool secureField;
 
         sealed class WindowBuffer {
             internal string Source;
@@ -147,6 +158,17 @@ namespace TypingRecorder {
 
         internal bool Enabled { get { return enabled; } }
         internal string CurrentSource { get { return enabled ? lastSource : null; } }
+        internal bool IsSecureField { get { return secureField; } }
+
+        /// <summary>
+        /// Called on the UI thread when focus enters (on=true) or leaves (on=false) a
+        /// password / protected field. Entering one discards any keystrokes buffered in
+        /// the brief window before detection, so no secret reaches the writer.
+        /// </summary>
+        internal void SetSecureField(bool on) {
+            if (on && !secureField) DiscardAllBuffers();
+            secureField = on;
+        }
 
         internal void Start() {
             if (disposed) throw new ObjectDisposedException("GlobalKeyboardCapture");
@@ -171,6 +193,7 @@ namespace TypingRecorder {
             lruOrder.Clear();
             lruNodes.Clear();
             lastWindow = IntPtr.Zero; lastSource = null;
+            secureField = false;
         }
 
         // -- Hook callback (runs on UI/message-pump thread) -------------------
@@ -199,6 +222,14 @@ namespace TypingRecorder {
 
             if (source == null || IsBlocked(source)) {
                 FlushWindow(window, false);
+                return;
+            }
+
+            // A password / protected field is focused (per the UIA field worker): never
+            // buffer or record anything typed into it. Drop any buffer for this window too.
+            if (secureField) {
+                DiscardWindowBuffer(window);
+                idleTimer.Stop();
                 return;
             }
 
@@ -300,7 +331,7 @@ namespace TypingRecorder {
             IntPtr hkl = GetKeyboardLayout(threadId);
             if (!GetKeyboardState(keyboardState)) return null;
             unicodeBuffer.Length = 0;
-            int result = ToUnicodeEx(vk, scanCode, keyboardState, unicodeBuffer, unicodeBuffer.Capacity, 0, hkl);
+            int result = ToUnicodeEx(vk, scanCode, keyboardState, unicodeBuffer, unicodeBuffer.Capacity, TU_NOCHANGE, hkl);
             // result >= 1: one or more real characters (includes dead-key composition
             // like ^ + e = e-circumflex, and ligatures). result == -1: a dead key
             // held for the next keystroke. result == 0: no mapping. Append only
@@ -353,6 +384,16 @@ namespace TypingRecorder {
             var keys = new IntPtr[windowBuffers.Count];
             windowBuffers.Keys.CopyTo(keys, 0);
             foreach (var win in keys) FlushWindow(win, false);
+        }
+
+        // Clear a buffer WITHOUT emitting it (used when a secure field is focused).
+        void DiscardWindowBuffer(IntPtr window) {
+            WindowBuffer entry;
+            if (windowBuffers.TryGetValue(window, out entry)) entry.Buffer.Length = 0;
+        }
+
+        void DiscardAllBuffers() {
+            foreach (WindowBuffer entry in windowBuffers.Values) entry.Buffer.Length = 0;
         }
 
         void OnIdleFlush(object sender, EventArgs e) {

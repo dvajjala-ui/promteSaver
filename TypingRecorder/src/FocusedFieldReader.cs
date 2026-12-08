@@ -99,6 +99,13 @@ namespace TypingRecorder {
         /// null). Subscribers flush any per-field buffers.</summary>
         internal event Action<string> FieldSwitched;
 
+        /// <summary>Fired (on the owner thread) when focus enters (true) or leaves (false)
+        /// a password / protected field. The host uses this to suppress keystroke capture
+        /// for that field — the keystroke-path counterpart to refusing to read its value.
+        /// Signalled promptly on the focus-change event, not on the read settle.</summary>
+        internal event Action<bool> SecureFocusChanged;
+        bool lastSecure;
+
         internal FocusedFieldReader(Control owner, Func<string, bool> isEligibleProcess,
             Func<string, string, Task> onSnapshot, Action<string> onGap) {
             this.owner = owner;
@@ -238,6 +245,7 @@ namespace TypingRecorder {
                 try { Automation.RemoveAutomationFocusChangedEventHandler(focusProcedure); } catch { }
             }
             Unbind(); lastSavedElement = null; lastSavedText = null; lastSavedWindow = IntPtr.Zero; lastGap = null;
+            lastSecure = false;
         }
 
         void Gap(string code) {
@@ -368,8 +376,33 @@ namespace TypingRecorder {
             } catch { processName = null; focused = null; reason = "uia-error"; return false; }
         }
 
+        // Determine whether the currently focused element is a password / protected
+        // field and, if that changed, tell the host promptly (before the read settle).
+        // If UIA cannot tell us, we do NOT claim secure — the field worker still refuses
+        // to read protected values, and the keystroke path keeps its own blocklist.
+        void UpdateSecureState() {
+            bool secure = false;
+            try {
+                IntPtr window = GetForegroundWindow();
+                if (window != IntPtr.Zero) {
+                    AutomationElement focused = AutomationElement.FocusedElement;
+                    if (focused != null) {
+                        var c = focused.Current;
+                        if (c.IsPassword || SensitiveFieldName(c.Name) || SensitiveFieldName(c.AutomationId))
+                            secure = true;
+                    }
+                }
+            } catch { secure = false; }
+            if (secure != lastSecure) {
+                lastSecure = secure;
+                var ev = SecureFocusChanged;
+                if (ev != null) ev(secure);
+            }
+        }
+
         void RefreshFocusBinding() {
             if (!enabled) return;
+            UpdateSecureState();
             string process, reason; AutomationElement focused;
             IntPtr window = GetForegroundWindow();
             if (!TryGetApprovedFocus(window, out process, out focused, out reason)) { Unbind(); return; }

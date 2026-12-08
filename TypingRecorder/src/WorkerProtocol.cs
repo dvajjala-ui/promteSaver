@@ -74,8 +74,9 @@ namespace TypingRecorder {
         const string TagGap = "GAP";
         const string TagStart = "START";
         const string TagSnapshot = "SNAP";
+        const string TagSecure = "SEC";
 
-        internal enum MsgKind { Ready, Heartbeat, Gap, Snapshot, Start, Ping, Unknown }
+        internal enum MsgKind { Ready, Heartbeat, Gap, Snapshot, Start, Ping, Secure, Unknown }
 
         /// <summary>A decoded record. Only the fields relevant to <see cref="Kind"/> are set.</summary>
         internal sealed class Msg {
@@ -83,6 +84,7 @@ namespace TypingRecorder {
             internal string Code, Source, FieldId, Text;
             internal int Pid;
             internal long StartTicks;
+            internal bool SecureOn;   // only for Kind == Secure
         }
 
         // ---- Encoders ------------------------------------------------------
@@ -104,6 +106,12 @@ namespace TypingRecorder {
         /// </summary>
         internal static string EncodeGap(string code) {
             return TagGap + "\t" + (IsKnownGapCode(code) ? code : "SOURCE_UNAVAILABLE");
+        }
+
+        /// <summary>Encodes a secure-field focus signal: SEC\t1 (a password / protected
+        /// field is focused) or SEC\t0 (focus left it). Carries no field content.</summary>
+        internal static string EncodeSecure(bool on) {
+            return TagSecure + "\t" + (on ? "1" : "0");
         }
 
         internal static string EncodeStart(int pid, long startTicks) {
@@ -168,6 +176,13 @@ namespace TypingRecorder {
                 msg.Source = source;
                 msg.FieldId = fieldId;
                 msg.Text = text;
+                return true;
+            }
+
+            if (tag == TagSecure) {
+                if (parts.Length != 2 || (parts[1] != "0" && parts[1] != "1")) return false;
+                msg.Kind = MsgKind.Secure;
+                msg.SecureOn = parts[1] == "1";
                 return true;
             }
 

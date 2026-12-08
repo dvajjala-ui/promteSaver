@@ -57,6 +57,7 @@ namespace TypingRecorder {
         readonly Control owner;
         readonly Action<string, string, string> onSnapshot;  // (sourceExe, text, fieldId)
         readonly Action<string> onGap;                        // (gapCode)
+        readonly Action<bool> onSecureFocus;                  // (true = password/protected field focused)
         WorkerRun active;
         int generation;
         bool enabled, disposed;
@@ -74,9 +75,11 @@ namespace TypingRecorder {
             internal WorkerProblem(string code) { Code = code; }
         }
 
-        internal FieldSnapshotClient(Control owner, Action<string, string, string> onSnapshot, Action<string> onGap) {
+        internal FieldSnapshotClient(Control owner, Action<string, string, string> onSnapshot, Action<string> onGap,
+                                     Action<bool> onSecureFocus) {
             if (owner == null || onSnapshot == null || onGap == null) throw new ArgumentNullException();
             this.owner = owner; this.onSnapshot = onSnapshot; this.onGap = onGap;
+            this.onSecureFocus = onSecureFocus;
         }
 
         /// <summary>True while a worker is supervised (optimistic during the brief
@@ -141,6 +144,28 @@ namespace TypingRecorder {
                 owner.BeginInvoke((MethodInvoker)delegate {
                     lock (gate) { if (disposed || generation != failedGeneration) return; }
                     onGap(code);
+                });
+            } catch (InvalidOperationException) { }
+        }
+
+        // Marshal a secure-field focus change to the host on the UI thread. Carries no
+        // field content, so unlike snapshots it needs no backpressure gate.
+        void PostSecure(WorkerRun run, bool on) {
+            if (onSecureFocus == null) return;
+            try {
+                owner.BeginInvoke((MethodInvoker)delegate { if (Current(run)) onSecureFocus(on); });
+            } catch (InvalidOperationException) { }
+        }
+
+        // Fail-open when a worker run ends: we can no longer track protected focus, so
+        // clear the host's suppression rather than leaving capture stuck off. The
+        // keystroke-path process blocklist still guards OS credential windows.
+        void PostSecureReset() {
+            if (onSecureFocus == null) return;
+            try {
+                owner.BeginInvoke((MethodInvoker)delegate {
+                    lock (gate) { if (disposed) return; }
+                    onSecureFocus(false);
                 });
             } catch (InvalidOperationException) { }
         }
@@ -221,6 +246,9 @@ namespace TypingRecorder {
                         if (msg.Code == null || !GapCodes.Contains(msg.Code)) throw new WorkerProblem("WORKER_PROTOCOL");
                         PostGap(run, msg.Code); continue;
                     }
+                    if (msg.Kind == WorkerProtocol.MsgKind.Secure) {
+                        PostSecure(run, msg.SecureOn); continue;
+                    }
                     if (msg.Kind != WorkerProtocol.MsgKind.Snapshot) throw new WorkerProblem("WORKER_PROTOCOL");
 
                     // Re-validate the snapshot the same way the producer gated it; the IPC
@@ -249,6 +277,7 @@ namespace TypingRecorder {
                     child.Dispose();
                 }
                 lock (gate) { if (active == run) { active = null; enabled = false; } }
+                PostSecureReset();   // don't leave capture suppressed once this worker is gone
                 run.Cancellation.Dispose();
             }
         }

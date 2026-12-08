@@ -196,7 +196,7 @@ namespace TypingRecorder {
             writer = new CaptureWriter(OnWritten);
             reconciler = new CaptureReconciler(writer.Enqueue);      // finalized sessions -> writer
             clipboard = new ClipboardWatch(OnClipboardChanged);
-            fieldClient = new FieldSnapshotClient(this, OnFieldSnapshot, OnFieldGap);
+            fieldClient = new FieldSnapshotClient(this, OnFieldSnapshot, OnFieldGap, OnSecureFocus);
             string indexDir = System.IO.Path.Combine(MarkdownStore.DataRoot, "index");
             try { System.IO.Directory.CreateDirectory(indexDir); } catch { }
             try { MarkdownStore.Protection = CaptureProtection.Unlock(); } catch { MarkdownStore.Protection = null; } // resume an encrypted vault if enabled
@@ -401,9 +401,16 @@ namespace TypingRecorder {
                 sessionChunks = 0; sessionChars = 0; lastDiagKey = null;
                 AppendLive("--- recording started " + DateTime.Now.ToString("HH:mm:ss") + " ---");
             } catch (Exception e) {
+                // Roll back anything already started so the keyboard hook is never left
+                // live while recording=false (which would capture with the UI showing
+                // "Not recording"). All Stop() calls are idempotent no-ops when unstarted.
+                try { capture.Stop(); } catch { }
+                try { fieldClient.Stop(); } catch { }
+                try { clipboard.Stop(); } catch { }
+                try { monitor.Stop(); } catch { }
+                recording = false;
                 MessageBox.Show("Could not start recording:\n\n" + e.Message, Program.AppName,
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                recording = false;
             }
             UpdateStatus();
         }
@@ -452,7 +459,7 @@ namespace TypingRecorder {
 
         // -- Capture callbacks (run on the UI thread) ----------------------
         void OnChunk(KeystrokeChunk chunk) {
-            if (chunk == null) return;
+            if (chunk == null || !recording) return;   // never record outside a recording session (G1)
             ContextSnapshot s = monitor.Current;
             // User exclusions: drop before anything is grouped or written.
             if (exclusions.IsAppExcluded(chunk.Source) || exclusions.IsSiteExcluded(s != null ? s.Host : null)) return;
@@ -478,6 +485,7 @@ namespace TypingRecorder {
         }
 
         void HandleGap(string code) {
+            if (!recording) return;   // drop any gap queued across a Stop (G1)
             if (code == "IME_COMPOSING") {
                 // The field-value path will capture the composed text; tell the
                 // reconciler to prefer it for this session.
@@ -487,6 +495,8 @@ namespace TypingRecorder {
             if (code == "PASTE_EVENT") {
                 // Paste reads (does not write) the clipboard, so grab it now; the
                 // reconciler holds it briefly to fold into a field snapshot.
+                // Never record a paste into a password / protected field.
+                if (capture != null && capture.IsSecureField) return;
                 if (ClipboardContextExcluded()) return;
                 string text = ReadClipboardText();
                 if (!string.IsNullOrEmpty(text))
@@ -505,10 +515,12 @@ namespace TypingRecorder {
 
         // Raised on the UI thread by ClipboardWatch when the OS clipboard changes.
         void OnClipboardChanged() {
+            if (!recording) { pendingClipOp = null; return; }
             if (pendingClipOp == null) return;
             if (clipboard.SequenceNumber <= pendingClipBaseline) return; // not genuinely advanced
             string op = pendingClipOp;
             pendingClipOp = null;
+            if (capture != null && capture.IsSecureField) return;   // never record a copy/cut from a protected field
             if (ClipboardContextExcluded()) return;
             string text = ReadClipboardText();
             if (!string.IsNullOrEmpty(text))
@@ -527,6 +539,7 @@ namespace TypingRecorder {
 
         // Field worker callbacks (marshaled to the UI thread by FieldSnapshotClient).
         void OnFieldSnapshot(string source, string text, string fieldId) {
+            if (!recording) return;   // drop a snapshot queued across a Stop (G1)
             ContextSnapshot s = monitor.Current;
             if (exclusions.IsAppExcluded(source) || (s != null && exclusions.IsSiteExcluded(s.Host))) return;
             reconciler.FeedFieldSnapshot(DateTime.Now, source, text, fieldId, s);
@@ -536,6 +549,14 @@ namespace TypingRecorder {
             // Field-worker status (FIELD_UNSUPPORTED, WORKER_*, etc.): show it in the
             // live feed for diagnostics; not an error the user must act on.
             if (!string.IsNullOrEmpty(code)) AppendLive("[field] " + code);
+        }
+
+        // Raised on the UI thread by the field worker when focus enters (on=true) or
+        // leaves (on=false) a password / protected field. Suppress keystroke capture for
+        // it — the keystroke-path counterpart to the worker refusing to read its value.
+        void OnSecureFocus(bool on) {
+            if (capture != null) capture.SetSecureField(on);
+            if (on) AppendLive("[field] protected field — capture paused");
         }
 
         // Called on the writer's background thread after each successful write;

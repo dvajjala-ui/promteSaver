@@ -145,11 +145,22 @@ namespace TypingRecorder {
                         else startupGap = fixedCode;
                     };
 
+                    // Secure-field focus signal (no field content). Deferred pre-READY so
+                    // READY stays the first line, then emitted if a protected field was
+                    // already focused when recording started.
+                    bool pendingSecure = false, havePendingSecure = false;
+                    Action<bool> onSecure = delegate(bool on) {
+                        if (workerReady) Emit(output, WorkerProtocol.EncodeSecure(on));
+                        else { pendingSecure = on; havePendingSecure = true; }
+                    };
+
                     reader = new FocusedFieldReader(owner, isEligible, onSnapshot, onGap);
+                    reader.SecureFocusChanged += onSecure;
                     reader.Start();                                   // the only Start, after the validated handshake
                     Emit(output, WorkerProtocol.EncodeReady());
                     workerReady = true;
                     if (startupGap != null) Emit(output, WorkerProtocol.EncodeGap(startupGap));
+                    if (havePendingSecure) Emit(output, WorkerProtocol.EncodeSecure(pendingSecure));
 
                     System.Windows.Forms.Timer heartbeat = new System.Windows.Forms.Timer();
                     heartbeat.Interval = 1000;
