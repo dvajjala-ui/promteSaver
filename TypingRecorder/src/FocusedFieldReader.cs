@@ -336,6 +336,14 @@ namespace TypingRecorder {
         // process, its metadata is an editable Edit/Document that is enabled,
         // on-screen and not a password, its Name/AutomationId are not sensitive,
         // and the field is not read-only.
+        // This worker's own PID, resolved once (it never changes). Used to reject focus
+        // on our own process without allocating a Process object on every field settle.
+        static readonly uint OwnProcessId = ResolveOwnPid();
+        static uint ResolveOwnPid() {
+            try { using (var p = Process.GetCurrentProcess()) return (uint)p.Id; }
+            catch { return 0; }
+        }
+
         bool TryGetApprovedFocus(IntPtr expectedWindow, out string processName, out AutomationElement focused, out string reason) {
             processName = null; focused = null; reason = "window";
             IntPtr window = GetForegroundWindow();
@@ -344,8 +352,11 @@ namespace TypingRecorder {
             reason = "process";
             if (processId == 0) return false;
             try {
-                using (var own = Process.GetCurrentProcess()) if (processId == (uint)own.Id) { reason = "self"; return false; }
-                using (var process = Process.GetProcessById((int)processId)) processName = process.ProcessName;
+                if (OwnProcessId != 0 && processId == OwnProcessId) { reason = "self"; return false; }
+                // Shared cheap resolver instead of Process.GetProcessById(...).ProcessName,
+                // which snapshots every process on each field settle while typing.
+                processName = ProcessNames.Resolve(processId);
+                if (string.IsNullOrEmpty(processName)) { reason = "process"; return false; }
                 if (!IsEligibleProcess(processName) || !isEligibleProcess(processName)) { reason = "source"; return false; }
                 var windowElement = AutomationElement.FromHandle(window);
                 focused = AutomationElement.FocusedElement;
