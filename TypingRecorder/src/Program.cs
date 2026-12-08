@@ -21,6 +21,12 @@ namespace TypingRecorder {
     internal static class Program {
         internal const string AppName = "TypingRecorder";
 
+        // Best-effort teardown run if a fatal background exception terminates the
+        // process, so no ghost tray icon is left behind. Set by MainForm; must never
+        // touch captured text. (A UI-thread exception is instead caught and recovered.)
+        internal static Action FatalCleanup;
+        static bool reportedThreadError;
+
         [STAThread]
         static int Main(string[] args) {
             // Hidden field-capture worker: this same exe re-launched with one flag.
@@ -42,6 +48,24 @@ namespace TypingRecorder {
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+
+            // Process-wide safety net (G5). A stray UI-thread exception is caught and the
+            // app keeps running instead of vanishing. A fatal background-thread exception
+            // is terminating on .NET Framework, so we only best-effort dispose the tray
+            // icon. Neither handler ever logs captured text.
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object s, ThreadExceptionEventArgs te) {
+                if (reportedThreadError) return;   // show once; don't spam if it recurs
+                reportedThreadError = true;
+                try {
+                    MessageBox.Show("TypingRecorder hit an unexpected error and recovered.\n\n" +
+                        (te != null && te.Exception != null ? te.Exception.Message : ""),
+                        AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                } catch { }
+            };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs ue) {
+                try { Action c = FatalCleanup; if (c != null) c(); } catch { }
+            };
 
             bool consented = false;
             if (!autostart) {
@@ -229,6 +253,7 @@ namespace TypingRecorder {
 
             tray = new TrayController(ShowFromTray, ToggleRecording, ShowExclusions,
                                       ToggleStartup, new Func<bool>(StartupManager.IsEnabled), QuitApp);
+            Program.FatalCleanup = delegate { try { if (tray != null) tray.Dispose(); } catch { } };
             if (guard != null) {
                 guard.ActivateRequested += delegate {
                     try { BeginInvoke((MethodInvoker)ShowFromTray); } catch { }
@@ -397,6 +422,7 @@ namespace TypingRecorder {
                 fieldClient.Start();   // worker-spawn failure is reported via OnFieldGap, never thrown
                 pendingClipOp = null;
                 recording = true;
+                try { if (idleWatch != null) idleWatch.Rearm(); } catch { }  // re-arm idle-lock for this session
                 appCounts.Clear(); skipLog.Clear();
                 sessionChunks = 0; sessionChars = 0; lastDiagKey = null;
                 AppendLive("--- recording started " + DateTime.Now.ToString("HH:mm:ss") + " ---");
@@ -678,6 +704,10 @@ namespace TypingRecorder {
                 Activate();
                 BringToFront();
             } catch { }
+            // The idle watch disarms itself after it fires once; re-arm it when the user
+            // comes back so a later idle period locks again (IdleWatch.Rearm is a no-op
+            // when idle-lock is off / not configured).
+            try { if (idleWatch != null) idleWatch.Rearm(); } catch { }
         }
 
         void QuitApp() { quitting = true; Close(); }
@@ -713,6 +743,10 @@ namespace TypingRecorder {
             // Privacy: stop recording when the desktop locks or the user signs out.
             if (e.Reason == SessionSwitchReason.SessionLock || e.Reason == SessionSwitchReason.SessionLogoff) {
                 try { BeginInvoke((MethodInvoker)delegate { if (recording) StopRecording(); }); } catch { }
+            } else if (e.Reason == SessionSwitchReason.SessionUnlock) {
+                // Re-arm idle-lock after the user unlocks Windows (covers unlocking
+                // without reopening the app window).
+                try { BeginInvoke((MethodInvoker)delegate { if (idleWatch != null) idleWatch.Rearm(); }); } catch { }
             }
         }
 

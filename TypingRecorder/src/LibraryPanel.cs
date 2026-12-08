@@ -16,6 +16,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -72,12 +73,14 @@ namespace TypingRecorder {
 
         // -- timers -------------------------------------------------------------
         System.Windows.Forms.Timer searchTimer;
+        System.Windows.Forms.Timer indexChangeTimer;
         System.Windows.Forms.Timer undoTimer;
 
         // -- state --------------------------------------------------------------
         Row[] rows = new Row[0];            // immutable snapshot, swapped on UI thread
         int queryGen;                       // bumped per query; stale results dropped
         int detailGen;                      // bumped per detail load
+        int facetGen;                       // bumped per facet refresh; stale facet scans dropped
         bool aiOnly, pinnedOnly, trashMode;
         bool suppressQuery;                 // guards programmatic combo changes
         bool initialLoaded;
@@ -107,6 +110,12 @@ namespace TypingRecorder {
             searchTimer = new System.Windows.Forms.Timer();
             searchTimer.Interval = 200;
             searchTimer.Tick += delegate { searchTimer.Stop(); RunQuery(); };
+
+            // Coalesce bursts of index-change events (NotifyWrite fires ~every few
+            // hundred ms while recording) into a single facet+query refresh.
+            indexChangeTimer = new System.Windows.Forms.Timer();
+            indexChangeTimer.Interval = 500;
+            indexChangeTimer.Tick += delegate { indexChangeTimer.Stop(); if (!IsDisposed) ReloadFacetsAndQuery(); };
 
             undoTimer = new System.Windows.Forms.Timer();
             undoTimer.Interval = 6000;
@@ -425,13 +434,25 @@ namespace TypingRecorder {
         //  Facets + query
         // ===================================================================
         internal void ReloadFacetsAndQuery() {
-            RefreshFacetCombos();
-            RunQuery();
+            if (IsDisposed || index == null) { RunQuery(); return; }
+            // Compute facets (an O(N) scan) off the UI thread, then apply them and run
+            // the query. Keeps the library responsive over a large history.
+            int gen = ++facetGen;
+            ThreadPool.QueueUserWorkItem(delegate {
+                Facets f = null;
+                try { f = index.GetFacets(); } catch { }
+                if (IsDisposed) return;
+                try {
+                    BeginInvoke((MethodInvoker)delegate {
+                        if (IsDisposed || gen != facetGen) return; // a newer refresh won
+                        RefreshFacetCombos(f);
+                        RunQuery();
+                    });
+                } catch { }
+            });
         }
 
-        void RefreshFacetCombos() {
-            Facets f = null;
-            if (index != null) { try { f = index.GetFacets(); } catch { } }
+        void RefreshFacetCombos(Facets f) {
             bool prev = suppressQuery;
             suppressQuery = true;
             try {
@@ -595,7 +616,9 @@ namespace TypingRecorder {
             if (e == null) return "";
             switch (col) {
                 case 0: {
-                    string t = e.When.ToString("yyyy-MM-dd HH:mm:ss");
+                    // Invariant culture: entry dates are parsed/stored as Gregorian, so the
+                    // Time column must render Gregorian too (consistent with the DayKey).
+                    string t = e.When.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
                     if (r.State != null && r.State.Pinned) t = PinGlyph + " " + t;
                     return t;
                 }
@@ -693,7 +716,9 @@ namespace TypingRecorder {
 
         void LoadDetail() {
             EntryMeta entry = SelectedEntry();
-            if (entry == null || index == null) { detail.Text = ""; return; }
+            // Bump the generation even when clearing, so an in-flight body load cannot
+            // repopulate the just-cleared detail pane for a no-longer-selected row.
+            if (entry == null || index == null) { detailGen++; detail.Text = ""; return; }
             int gen = ++detailGen;
             EntryMeta captured = entry;
             detail.Text = "Loading…";
@@ -788,11 +813,22 @@ namespace TypingRecorder {
         void DoOpen() {
             EntryMeta e = SelectedEntry();
             if (e == null) return;
-            string path = System.IO.Path.Combine(MarkdownStore.CaptureDir, e.DayKey + ".md");
+            string md = System.IO.Path.Combine(MarkdownStore.CaptureDir, e.DayKey + ".md");
+            // When encryption is on, the day is stored as "<day>.md.enc" with no plaintext
+            // file to hand to an external editor. Launching the missing ".md" path would
+            // pop Notepad's "create new file?" dialog, so inform the user instead; the
+            // decrypted content is available in the detail pane and via Copy.
+            if (!System.IO.File.Exists(md) && System.IO.File.Exists(md + ".enc")) {
+                MessageBox.Show(this,
+                    "This day's captures are encrypted on this PC, so there is no plain file to open.\n\n" +
+                    "Select an entry to read it in the panel on the right, or use Copy.",
+                    "TypingRecorder", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
             bool opened = false;
-            try { Process.Start(path); opened = true; }
+            try { Process.Start(md); opened = true; }
             catch {
-                try { Process.Start("notepad.exe", "\"" + path + "\""); opened = true; } catch { }
+                try { Process.Start("notepad.exe", "\"" + md + "\""); opened = true; } catch { }
             }
             if (opened && index != null) { try { index.RecordOpen(e.EntryId); } catch { } }
         }
@@ -905,8 +941,10 @@ namespace TypingRecorder {
             if (IsDisposed) return;
             try {
                 BeginInvoke((MethodInvoker)delegate {
-                    if (IsDisposed) return;
-                    ReloadFacetsAndQuery();
+                    if (IsDisposed || indexChangeTimer == null) return;
+                    // Debounce: restart the coalescing timer rather than refreshing now.
+                    indexChangeTimer.Stop();
+                    indexChangeTimer.Start();
                 });
             } catch { }
         }
@@ -918,6 +956,7 @@ namespace TypingRecorder {
             if (disposing) {
                 try { if (index != null) index.IndexChanged -= OnIndexChanged; } catch { }
                 try { if (searchTimer != null) { searchTimer.Stop(); searchTimer.Dispose(); } } catch { }
+                try { if (indexChangeTimer != null) { indexChangeTimer.Stop(); indexChangeTimer.Dispose(); } } catch { }
                 try { if (undoTimer != null) { undoTimer.Stop(); undoTimer.Dispose(); } } catch { }
                 try { if (menu != null) menu.Dispose(); } catch { }
                 DisposeResource(brushList); DisposeResource(brushSel);

@@ -34,14 +34,25 @@ namespace TypingRecorder {
             return "\"" + Path.GetFullPath(Application.ExecutablePath) + "\" --autostart";
         }
 
-        // True only when the stored Run value exactly equals our Command()
-        // (OrdinalIgnoreCase). The key is opened read-only. A missing key or value
-        // means "not enabled". Registry exceptions surface to the caller.
+        // True when the stored Run value belongs to THIS app: either it equals our
+        // current Command() exactly, or (after the exe was moved/updated) it still points
+        // at our own executable name. This lets a single Disable click remove a stale
+        // entry that launches the old path, while never clobbering a foreign program that
+        // merely reused the value name.
+        static bool IsOursValue(string stored) {
+            if (string.IsNullOrEmpty(stored)) return false;
+            if (String.Equals(stored, Command(), StringComparison.OrdinalIgnoreCase)) return true;
+            string exe = Path.GetFileName(Application.ExecutablePath);
+            return !string.IsNullOrEmpty(exe) && stored.IndexOf(exe, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        // True when an autostart entry owned by this app exists (even a stale one from a
+        // previous location). The key is opened read-only. A missing key or value means
+        // "not enabled". Registry exceptions surface to the caller.
         internal static bool IsEnabled() {
             using (var key = Registry.CurrentUser.OpenSubKey(RunKey, false)) {
                 if (key == null) return false;
-                string current = key.GetValue(RunValueName) as string;
-                return String.Equals(current, Command(), StringComparison.OrdinalIgnoreCase);
+                return IsOursValue(key.GetValue(RunValueName) as string);
             }
         }
 
@@ -58,7 +69,9 @@ namespace TypingRecorder {
                 }
             } else {
                 using (var key = Registry.CurrentUser.OpenSubKey(RunKey, true)) {
-                    if (key != null && String.Equals(key.GetValue(RunValueName) as string, Command(), StringComparison.OrdinalIgnoreCase))
+                    // Delete any entry that is ours (including a stale old-path one), but
+                    // never a foreign program's value that happens to share the name.
+                    if (key != null && IsOursValue(key.GetValue(RunValueName) as string))
                         key.DeleteValue(RunValueName, false);
                 }
             }

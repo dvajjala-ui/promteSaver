@@ -65,49 +65,59 @@ namespace TypingRecorder {
             QueryResult rows = index.Query(snapshot);
             if (rows == null || rows.Rows == null) return Empty();
 
-            // (3) + (4) Build the candidate set. Each day's file is read and parsed
-            // exactly once into an Ordinal -> Body map (identical to
-            // CaptureIndex.ReadBodies, but via the shared MarkdownStore /
-            // CaptureParser layer, so CaptureIndex is untouched). Every candidate
-            // is hydrated with its body because RecallEngine.Rank scores against it.
-            Dictionary<string, Dictionary<int, string>> bodiesByDay =
-                new Dictionary<string, Dictionary<int, string>>(StringComparer.Ordinal);
-            List<RecallCandidate> candidates = new List<RecallCandidate>(rows.Rows.Count);
-
+            // (3) Group the metadata rows by day, preserving order. Streaming one day at
+            // a time (below) keeps peak memory at a single day's bodies plus the bounded
+            // merged-match pool, instead of hydrating every live body at once — important
+            // over months/years of captures and for an encrypted vault (each day is read
+            // and decrypted exactly once per query).
+            Dictionary<string, List<Row>> byDay = new Dictionary<string, List<Row>>(StringComparer.Ordinal);
+            List<string> dayOrder = new List<string>();
             for (int i = 0; i < rows.Rows.Count; i++) {
                 Row row = rows.Rows[i];
                 if (row == null || row.IsHeader || row.Entry == null) continue;
-
                 string day = row.Entry.DayKey == null ? "" : row.Entry.DayKey;
-                Dictionary<int, string> bodies;
-                if (!bodiesByDay.TryGetValue(day, out bodies)) {
-                    bodies = ReadDayBodies(day);
-                    bodiesByDay[day] = bodies;
-                }
-
-                string body;
-                if (!bodies.TryGetValue(row.Entry.Ordinal, out body) || body == null) body = "";
-
-                RecallCandidate c = new RecallCandidate();
-                c.Entry = row.Entry;
-                c.State = row.State;
-                c.Body = body;
-                candidates.Add(c);
+                List<Row> list;
+                if (!byDay.TryGetValue(day, out list)) { list = new List<Row>(); byDay[day] = list; dayOrder.Add(day); }
+                list.Add(row);
             }
 
-            // (5) Score + rank (RecallEngine owns all scoring), then attach a body
-            // snippet to each surviving match.
-            List<RecallMatch> matches =
-                RecallEngine.Rank(terms, candidates, req.TopK, req.SeedHost, req.ExcludeId);
-            if (matches == null) matches = new List<RecallMatch>();
+            // (4)+(5) For each day: read its bodies ONCE, rank within the day (scoring is
+            // per-candidate, so there is no cross-day dependency), fill snippets while the
+            // bodies are still in scope, then let the day's bodies be collected. Keep up to
+            // MaxStageMatches per day so the final global merge loses no top match.
+            List<RecallMatch> merged = new List<RecallMatch>();
+            int scanned = 0;
+            for (int d = 0; d < dayOrder.Count; d++) {
+                string day = dayOrder[d];
+                List<Row> dayRows = byDay[day];
+                Dictionary<int, string> bodies = ReadDayBodies(day);
 
-            AttachSnippets(matches, candidates);
+                List<RecallCandidate> dayCandidates = new List<RecallCandidate>(dayRows.Count);
+                for (int i = 0; i < dayRows.Count; i++) {
+                    Row row = dayRows[i];
+                    string body;
+                    if (!bodies.TryGetValue(row.Entry.Ordinal, out body) || body == null) body = "";
+                    RecallCandidate c = new RecallCandidate();
+                    c.Entry = row.Entry;
+                    c.State = row.State;
+                    c.Body = body;
+                    dayCandidates.Add(c);
+                }
+                scanned += dayCandidates.Count;
 
-            // (6) Report the ranked matches, how many live entries were scanned,
-            // and whether the snapshot itself hit the index's hard cap.
+                List<RecallMatch> dayMatches =
+                    RecallEngine.Rank(terms, dayCandidates, RecallEngine.MaxStageMatches, req.SeedHost, req.ExcludeId);
+                if (dayMatches != null && dayMatches.Count > 0) {
+                    AttachSnippets(dayMatches, dayCandidates);
+                    merged.AddRange(dayMatches);
+                }
+            }
+
+            // (6) Final global ordering + top-K (same total order as Rank), then report
+            // how many live entries were scanned and whether the snapshot hit the cap.
             RecallResult result = new RecallResult();
-            result.Matches = matches;
-            result.Scanned = candidates.Count;
+            result.Matches = RecallEngine.SortAndTrim(merged, req.TopK);
+            result.Scanned = scanned;
             result.Truncated = rows.Truncated;
             return result;
         }

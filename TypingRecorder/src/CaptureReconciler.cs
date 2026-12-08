@@ -231,11 +231,11 @@ namespace TypingRecorder {
                 if ((now - current.LastActivity).TotalMilliseconds > IdleFinalizeMs) {
                     Finalize(current, now);
                     current = null;
-                } else if (current.HasPendingPaste && now >= current.PendingPasteDeadline) {
-                    // No field snapshot folded this paste within the window: write it
-                    // on its own as a verified paste (today's behaviour, but verified).
-                    FlushPendingPaste(current);
                 }
+                // A pending paste is NOT flushed on its own paste-window timer: that would
+                // write it standalone and then let a slightly-late field snapshot record the
+                // same text again inside the field entry. It is held until Finalize, where a
+                // field snapshot has the chance to fold it (see Finalize / FlushPendingPaste).
             }
             PruneFinalized(now);
         }
@@ -313,7 +313,23 @@ namespace TypingRecorder {
 
             // A paste still pending here was never folded into a field snapshot, so the
             // current field text (if any) predates it: write the verified paste on its own.
-            if (s.HasPendingPaste) FlushPendingPaste(s);
+            if (s.HasPendingPaste) {
+                string pasteText = s.PendingPasteText;
+                FlushPendingPaste(s);
+                // Paste-only session: remember the paste text so a field snapshot that
+                // arrives after this finalize (very slow worker) carrying the same text is
+                // dropped rather than duplicating the standalone paste.
+                if (!committed && !string.IsNullOrEmpty(pasteText)) {
+                    FinalizeMark pm = new FinalizeMark();
+                    pm.EpisodeKey = s.EpisodeKey;
+                    pm.FieldId = s.FieldId;
+                    pm.FieldText = pasteText;
+                    pm.KeystrokeOnly = false;
+                    pm.Expiry = now.AddMilliseconds(FinalizeMemoryMs);
+                    finalized.Add(pm);
+                    if (finalized.Count > MaxFinalizeMarks) finalized.RemoveAt(0);
+                }
+            }
 
             if (committed) RememberFinalize(s, keystrokeOnly, committedFieldText, now);
         }

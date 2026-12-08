@@ -31,6 +31,11 @@ namespace TypingRecorder {
         const int MaxTerms = 12;
         const int SnippetRadius = 70;
 
+        /// <summary>The most matches a single scoring stage should keep. RecallService
+        /// ranks day-by-day (to bound memory) and keeps this many per day before the
+        /// final global SortAndTrim, so no globally-top match is lost.</summary>
+        internal static int MaxStageMatches { get { return MaxTopK; } }
+
         static string Norm(string s) {
             if (string.IsNullOrEmpty(s)) return "";
             try { return s.Normalize(NormalizationForm.FormKC).ToLowerInvariant(); }
@@ -85,21 +90,29 @@ namespace TypingRecorder {
                 hits.Add(m);
             }
 
-            hits.Sort(delegate(RecallMatch a, RecallMatch b) {
-                int s = b.Score.CompareTo(a.Score);              // higher score first
-                if (s != 0) return s;
-                string da = (a.Entry != null && a.Entry.DayKey != null) ? a.Entry.DayKey : "";
-                string db = (b.Entry != null && b.Entry.DayKey != null) ? b.Entry.DayKey : "";
-                int d = string.Compare(db, da, StringComparison.Ordinal);  // newer day first
-                if (d != 0) return d;
-                int oa = a.Entry != null ? a.Entry.Ordinal : 0;
-                int ob = b.Entry != null ? b.Entry.Ordinal : 0;
-                return ob.CompareTo(oa);
-            });
+            return SortAndTrim(hits, topK);
+        }
 
+        /// <summary>The total order (score desc, then newer day, then higher ordinal) and
+        /// top-K cap, shared by Rank and by RecallService's cross-day merge so both agree.</summary>
+        internal static List<RecallMatch> SortAndTrim(List<RecallMatch> hits, int topK) {
+            if (hits == null) return new List<RecallMatch>();
+            hits.Sort(CompareMatches);
             int cap = topK <= 0 ? DefaultTopK : (topK > MaxTopK ? MaxTopK : topK);
             if (hits.Count > cap) hits = hits.GetRange(0, cap);
             return hits;
+        }
+
+        static int CompareMatches(RecallMatch a, RecallMatch b) {
+            int s = b.Score.CompareTo(a.Score);              // higher score first
+            if (s != 0) return s;
+            string da = (a.Entry != null && a.Entry.DayKey != null) ? a.Entry.DayKey : "";
+            string db = (b.Entry != null && b.Entry.DayKey != null) ? b.Entry.DayKey : "";
+            int d = string.Compare(db, da, StringComparison.Ordinal);  // newer day first
+            if (d != 0) return d;
+            int oa = a.Entry != null ? a.Entry.Ordinal : 0;
+            int ob = b.Entry != null ? b.Entry.Ordinal : 0;
+            return ob.CompareTo(oa);
         }
 
         static bool Score(List<string> terms, EntryMeta e, string body, out double score, out List<string> matched) {
