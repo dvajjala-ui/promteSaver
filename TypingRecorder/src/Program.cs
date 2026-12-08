@@ -361,6 +361,43 @@ namespace TypingRecorder {
             libTab.Controls.Add(libraryPanel);
             tabs.TabPages.Add(libTab);
 
+            // ---- What's next tab ----
+            // An explicitly-labelled "coming soon" surface so deferred work is honest and
+            // visible rather than implied by half-wired UI. Nothing here runs or collects
+            // anything; it is static, app-authored text. Each line states its real status
+            // (shipped / planned / not implemented) per the project's evidence rules.
+            var nextTab = new TabPage("What's next");
+            nextTab.BackColor = Color.FromArgb(24, 26, 31);
+            var nextBox = new TextBox();
+            nextBox.Multiline = true;
+            nextBox.ReadOnly = true;
+            nextBox.ScrollBars = ScrollBars.Vertical;
+            nextBox.Dock = DockStyle.Fill;
+            nextBox.BackColor = Color.FromArgb(18, 20, 24);
+            nextBox.ForeColor = Color.FromArgb(210, 220, 230);
+            nextBox.Font = new Font("Segoe UI", 10f);
+            nextBox.BorderStyle = BorderStyle.None;
+            nextBox.Text =
+                "What's shipped today (local, consent-first)\r\n" +
+                "  • Consent-gated recording of typed + pasted text, with Record / Stop.\r\n" +
+                "  • Per-app and per-site attribution; protected / password fields are skipped.\r\n" +
+                "  • Searchable Library with pin / delete / undo / restore, saved to daily Markdown.\r\n" +
+                "  • Optional local encryption of the vault, and idle / manual lock.\r\n" +
+                "  • Review, Find related, and Snippets tools (right-click a Library entry).\r\n" +
+                "\r\n" +
+                "Planned — not implemented yet\r\n" +
+                "  • Daily AI review digest — opt-in, preview + fresh consent per request.\r\n" +
+                "    (Cloud AI is off by default; keys are configured locally only.)\r\n" +
+                "  • Contextual cross-app suggestions — surfacing a past prompt where you type.\r\n" +
+                "  • Learned writing preferences — opt-in, excerpts never leave this PC by default.\r\n" +
+                "  • Encrypted cloud sync between your own devices.\r\n" +
+                "  • macOS build (follows a proven Windows workflow), then mobile companion.\r\n" +
+                "\r\n" +
+                "These are goals, not promises. This tab will stay honest about what is real:\r\n" +
+                "nothing here records, uploads, or runs AI on its own.\r\n";
+            nextTab.Controls.Add(nextBox);
+            tabs.TabPages.Add(nextTab);
+
             // ---- Diagnostics tab ----
             var diagTab = new TabPage("Diagnostics");
             diagTab.BackColor = Color.FromArgb(24, 26, 31);
