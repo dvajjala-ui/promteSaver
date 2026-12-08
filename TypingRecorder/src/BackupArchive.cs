@@ -295,6 +295,14 @@ namespace TypingRecorder {
                 // keeps import idempotent (they would never round-trip into 'present').
                 if (string.IsNullOrEmpty(p.Body)) { r.EntriesSkipped++; continue; }
 
+                // Defense-in-depth: mask secrets on import too, so every write path is
+                // consistent and a hand-edited, foreign, or older-version backup cannot
+                // reintroduce an unmasked secret into the vault. Mask BEFORE fingerprinting
+                // so the stored body and its dedup fingerprint agree with what a later
+                // import computes from disk — import stays idempotent. (Real backups are
+                // already masked at capture, so this is a no-op for them.)
+                p.Body = Redaction.Mask(p.Body);
+
                 string fp = FingerprintOf(p);
                 if (present.Contains(fp)) { r.EntriesSkipped++; continue; }
 
