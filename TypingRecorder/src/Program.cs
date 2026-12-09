@@ -200,6 +200,11 @@ namespace TypingRecorder {
         // still readable as focused keeps renewing, so it is never resumed on a guess.
         const int SecureLeaseMs = 2500;
         DateTime secureLeaseUntil;
+        // The foreground app that held the protected field when the pause began. The pause
+        // is keyed on this app: the instant the foreground app changes to a different one,
+        // the pause is cleared (a password field in app A must never suppress typing in
+        // Teams / Explorer / app B), without waiting for the time lease to run down.
+        string secureProcess;
         int secureLeaseExpiries;   // diagnostics only
 
         bool recording;
@@ -252,11 +257,27 @@ namespace TypingRecorder {
                 if (recording) {
                     reconciler.Tick(DateTime.Now);   // idle finalize + paste-window deadline
                     if (pendingClipOp != null && DateTime.Now > pendingClipExpiry) pendingClipOp = null;
-                    // Fail-open: a protected-field pause that the worker stopped renewing expires.
-                    if (capture != null && capture.IsSecureField && DateTime.Now > secureLeaseUntil) {
-                        capture.SetSecureField(false);
-                        secureLeaseExpiries++;
-                        AppendLive("[field] protected-field signal not renewed — keystroke capture resumed");
+                    // Fail-open on two independent signals, so a stale pause can never
+                    // silently swallow typing in another app:
+                    //   (a) app changed — the protected field was in a different app than the
+                    //       one now in the foreground, so its pause does not apply here; clear
+                    //       at once (don't wait for the lease).
+                    //   (b) lease expired — the worker stopped renewing the "still protected"
+                    //       signal (missed focus event, wedged provider), so time it out.
+                    if (capture != null && capture.IsSecureField) {
+                        ContextSnapshot sc = monitor.Current;
+                        string fg = sc != null ? sc.Process : null;
+                        if (!string.IsNullOrEmpty(secureProcess) && !string.IsNullOrEmpty(fg)
+                                && !string.Equals(fg, secureProcess, StringComparison.OrdinalIgnoreCase)) {
+                            capture.SetSecureField(false);
+                            secureProcess = null;
+                            AppendLive("[field] protected field was in another app — keystroke capture resumed");
+                        } else if (DateTime.Now > secureLeaseUntil) {
+                            capture.SetSecureField(false);
+                            secureProcess = null;
+                            secureLeaseExpiries++;
+                            AppendLive("[field] protected-field signal not renewed — keystroke capture resumed");
+                        }
                     }
                 }
                 RefreshCurrentApp(); RefreshDiagnostics();
@@ -482,7 +503,7 @@ namespace TypingRecorder {
                 try { if (idleWatch != null) idleWatch.Rearm(); } catch { }  // re-arm idle-lock for this session
                 appCounts.Clear(); skipLog.Clear();
                 sessionChunks = 0; sessionChars = 0; lastDiagKey = null;
-                secureLeaseExpiries = 0; secureLeaseUntil = DateTime.MinValue;
+                secureLeaseExpiries = 0; secureLeaseUntil = DateTime.MinValue; secureProcess = null;
                 AppendLive("--- recording started " + DateTime.Now.ToString("HH:mm:ss") + " ---");
             } catch (Exception e) {
                 // Roll back anything already started so the keyboard hook is never left
@@ -644,10 +665,13 @@ namespace TypingRecorder {
                 bool was = capture.IsSecureField;
                 capture.SetSecureField(true);
                 secureLeaseUntil = DateTime.Now.AddMilliseconds(SecureLeaseMs);   // (re)new the lease
+                ContextSnapshot sc = monitor.Current;                              // remember WHICH app
+                secureProcess = sc != null ? sc.Process : null;
                 if (!was) AppendLive("[field] protected field — keystroke capture paused");
             } else {
                 bool was = capture.IsSecureField;
                 capture.SetSecureField(false);
+                secureProcess = null;
                 if (was) AppendLive("[field] left protected field — keystroke capture resumed");
             }
         }
@@ -734,6 +758,14 @@ namespace TypingRecorder {
                 sb.AppendLine("  state        : " + (capture.IsSecureField
                     ? "PAUSED — a protected / password field is reported focused"
                     : "active"));
+                // Decisive, content-free signals for "I typed but nothing saved":
+                //   keys seen climbs as you type  -> the hook is alive and delivering.
+                //   keys seen stays 0 while typing -> the hook is NOT receiving events.
+                //   typed entries saved            -> keystroke path committed via:typed.
+                //   field entries saved            -> the UIA field path won for that app.
+                sb.AppendLine("  keys seen (hook) : " + capture.KeysSeen);
+                sb.AppendLine("  typed entries saved : " + (reconciler != null ? reconciler.Stats.KeystrokeOnly : 0));
+                sb.AppendLine("  field entries saved : " + (reconciler != null ? reconciler.Stats.FieldSuperseded : 0));
                 sb.AppendLine("  keys held back while paused: " + capture.SecureSuppressedKeys);
                 sb.AppendLine("  stale pauses auto-cleared  : " + secureLeaseExpiries);
                 sb.AppendLine("  field worker : " + (fieldClient != null && fieldClient.WorkerAlive ? "running" : "not running")

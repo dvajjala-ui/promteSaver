@@ -132,6 +132,11 @@ namespace TypingRecorder {
         // Content-free diagnostic: keys dropped because secureField was on. Surfaced in
         // the Diagnostics tab so a stuck "protected field" pause is visible, not silent.
         int secureSuppressedKeys;
+        // Content-free diagnostic: total key-down events the hook received this session.
+        // If this climbs while you type in an app but no entry is saved, the hook is alive
+        // and the drop is downstream; if it stays 0 while typing, the hook is not receiving
+        // events at all (desktop / elevation / security-product interference). A COUNT only.
+        int keysSeen;
 
         sealed class WindowBuffer {
             internal string Source;
@@ -165,6 +170,9 @@ namespace TypingRecorder {
         /// <summary>Keys dropped during this session because a protected field was
         /// (or was still reported as) focused. A count only; never what was typed.</summary>
         internal int SecureSuppressedKeys { get { return secureSuppressedKeys; } }
+        /// <summary>Total key-down events the hook has received this session. Proves the
+        /// hook is installed and delivering; a count only, never what was typed.</summary>
+        internal int KeysSeen { get { return keysSeen; } }
 
         /// <summary>
         /// Called on the UI thread when focus enters (on=true) or leaves (on=false) a
@@ -186,6 +194,7 @@ namespace TypingRecorder {
                 throw new InvalidOperationException("Could not install the global keyboard hook (Win32 error " + err + "). This is normal on a locked desktop.");
             }
             secureSuppressedKeys = 0;
+            keysSeen = 0;
             enabled = true;
         }
 
@@ -214,6 +223,7 @@ namespace TypingRecorder {
         void ProcessKey(IntPtr lParam) {
             var kbd = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
             uint vk = kbd.vkCode;
+            keysSeen++; // content-free proof the hook is delivering key-down events
 
             IntPtr window = GetForegroundWindow();
             if (window == IntPtr.Zero) return;

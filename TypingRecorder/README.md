@@ -86,7 +86,7 @@ Documents\TypingRecorder\captures\YYYY-MM-DD.md.enc    (if encryption is on)
 | **Live** | Captured blocks as they stream in during a recording session. |
 | **Library** | Searchable history (filter/group by app, site, day; pin, delete-with-undo, restore, purge) with per-entry tool shortcuts. |
 | **What's next** | An honest, static list of what is shipped vs. planned. Nothing here records, uploads, or runs AI. |
-| **Diagnostics** | Live "capturing vs skipped (why)" per app, session counters, and the keystroke path's protected-field pause state (active / paused, keys held back, stale pauses auto-cleared, field-worker status) — so a stuck pause is visible, never silent. |
+| **Diagnostics** | Live "capturing vs skipped (why)" per app, session counters, and a **KEYSTROKE PATH** block: pause state (active / paused), **keys seen by the hook**, **typed entries saved**, **field entries saved**, keys held back while paused, stale pauses auto-cleared, and field-worker status. If you ever type and nothing is saved, this tells you whether the hook is even receiving keys — so the failure is visible, never silent. |
 
 ## Tools (right-click an entry, or the **Tools** button)
 
@@ -125,7 +125,7 @@ Documents\TypingRecorder\captures\YYYY-MM-DD.md.enc    (if encryption is on)
 | `ClipboardWatch.cs` | Copy / cut / paste capture. |
 | `CaptureReconciler.cs` | Groups a typing/paste burst into one session entry; folds pastes so nothing is double-recorded. |
 | `Redaction.cs` | Masks obvious secrets before anything is written. |
-| `MarkdownStore.cs` / `CaptureProtection.cs` | Daily Markdown writer with a dynamic backtick fence; optional AES-256-CBC + HMAC encryption with a DPAPI-wrapped key (plaintext is the default). |
+| `MarkdownStore.cs` / `CaptureProtection.cs` | Daily Markdown writer with a dynamic backtick fence; optional AES-256-CBC + HMAC encryption with a DPAPI-wrapped key (plaintext is the default). Every entry is **force-flushed to physical disk** (`Flush(true)`), so a power loss / hard reset can neither lose it nor leave the day file zero-filled; a corrupt (NUL / headerless) day file is quarantined to `*.md.corrupt-*` and restarted, never silently shown as empty. |
 | `CaptureIndex.cs` / `LibraryPanel.cs` | Rebuildable search index and the Library UI. |
 | `RecallEngine.cs` / `RecallService.cs` / `ReviewForm.cs` / `SnippetLibrary.cs` | Recall, review, and snippet tools. |
 | `AiClient.cs` / `AiSettingsForm.cs` | Optional cloud AI review (off by default, local key, per-request preview + consent). |

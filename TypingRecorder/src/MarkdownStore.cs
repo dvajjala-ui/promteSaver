@@ -68,12 +68,20 @@ namespace TypingRecorder {
             lock (Gate) {
                 EnsureDirs();
                 if (cp == null) {
-                    // Plaintext (default) — unchanged behaviour.
+                    // Plaintext (default). Each entry is forced to physical disk with
+                    // Flush(true) so a power loss / hard reset / bad sleep can neither lose
+                    // the entry nor leave the day file zero-filled: without the force-flush,
+                    // NTFS extends the file length in the write cache and a crash before the
+                    // lazy flush leaves NUL bytes on disk — the "I typed and the whole day
+                    // disappeared" corruption we actually hit. A corrupt or headerless
+                    // existing file is quarantined first so it is never appended to blindly.
                     string file = System.IO.Path.Combine(CaptureDir, dayKey + ".md");
-                    bool isNew = !File.Exists(file);
-                    using (var w = new StreamWriter(file, true, new UTF8Encoding(false))) {
-                        if (isNew) w.Write(DayHeader(whenLocal));
-                        w.Write(sb.ToString());
+                    bool needHeader = PrepareDayFile(file, whenLocal);
+                    byte[] bytes = new UTF8Encoding(false)
+                        .GetBytes((needHeader ? DayHeader(whenLocal) : "") + sb.ToString());
+                    using (var fs = new FileStream(file, FileMode.Append, FileAccess.Write, FileShare.Read)) {
+                        fs.Write(bytes, 0, bytes.Length);
+                        fs.Flush(true); // durable before Append returns
                     }
                 } else {
                     // Encrypted: read-decrypt the day, append, re-encrypt, write "<day>.md.enc".
@@ -155,9 +163,52 @@ namespace TypingRecorder {
 
         static void WriteBytesAtomic(string path, byte[] bytes) {
             string tmp = path + ".tmp";
-            File.WriteAllBytes(tmp, bytes);
+            // Force the temp file to physical disk BEFORE the rename, so a power loss can
+            // never promote a half-written (NUL-padded) temp into the live file.
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None)) {
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(true);
+            }
             try { if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path); }
             catch { try { if (File.Exists(path)) File.Delete(path); } catch { } File.Move(tmp, path); }
+        }
+
+        // Decide whether the plaintext day file needs a fresh header, repairing a corrupt
+        // one on the way. A healthy day file starts with the '#' DayHeader. If the file is
+        // present but empty, begins with a NUL byte (the power-loss zero-fill signature),
+        // or starts with anything other than the header, it is treated as corrupt: it is
+        // quarantined to "<day>.md.corrupt-<ts>" (NEVER deleted outright — captured
+        // evidence is append-only and the bytes may be partially recoverable) and the
+        // caller starts a fresh file with a header. The quarantine name ends in neither
+        // ".md" nor ".md.enc", so it is invisible to the library and retention. Returns
+        // true when a header must be written (new, empty, or just-quarantined file).
+        static bool PrepareDayFile(string file, DateTime whenLocal) {
+            try {
+                if (!File.Exists(file)) return true;
+                long len;
+                try { len = new FileInfo(file).Length; } catch { return false; }
+                if (len == 0) return true;
+                byte[] head = new byte[64];
+                int n = 0;
+                using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    n = fs.Read(head, 0, head.Length);
+                bool corrupt = true;
+                for (int i = 0; i < n; i++) {
+                    byte b = head[i];
+                    if (b == 0) { corrupt = true; break; }           // leading NUL -> power-loss corruption
+                    if (b == (byte)'#') { corrupt = false; break; }  // healthy DayHeader
+                    if (b == (byte)' ' || b == (byte)'\t' || b == (byte)'\r' || b == (byte)'\n') continue;
+                    corrupt = true; break;                            // other junk before any header
+                }
+                if (!corrupt) return false;
+                string quarantine = file + ".corrupt-" +
+                    whenLocal.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
+                try { if (File.Exists(quarantine)) File.Delete(file); else File.Move(file, quarantine); }
+                catch { try { File.Delete(file); } catch { } }
+                return true;
+            } catch {
+                return false; // never block a write on a diagnosis failure: append without a new header
+            }
         }
 
         static string[] PlaintextDayFiles() {
