@@ -38,6 +38,7 @@ namespace TypingRecorder {
             // Launched by the Start-with-Windows entry: come up hidden in the tray,
             // not recording, and defer consent to the first open / Record.
             bool autostart = args != null && Array.IndexOf(args, "--autostart") >= 0;
+            bool noField = args != null && Array.IndexOf(args, "--no-field") >= 0; // diagnostic: keystroke path only
 
             SingleInstanceGuard guard;
             if (!SingleInstanceGuard.TryAcquire(out guard)) {
@@ -77,7 +78,7 @@ namespace TypingRecorder {
             }
 
             try { MarkdownStore.EnsureDirs(); } catch { }
-            Application.Run(new MainForm(guard, autostart, consented));
+            Application.Run(new MainForm(guard, autostart, consented, noField));
             return 0;
         }
     }
@@ -215,13 +216,20 @@ namespace TypingRecorder {
         ExclusionStore exclusions;
         bool consented;
         readonly bool startHidden;
+        // Diagnostic (--no-field): run capture with the UIA field reader OFF, so the
+        // keystroke path is the ONLY path. Because the field snapshot normally supersedes
+        // reconstructed typing, this is the one way to see the keystroke path on its own
+        // (a via:typed entry) for an app the field reader would otherwise cover. Not for
+        // normal use: it drops paste/IME/autocomplete fidelity the field path provides.
+        readonly bool noField;
         bool shownOnce;
         bool quitting;
 
-        internal MainForm(SingleInstanceGuard guard, bool startHidden, bool consented) {
+        internal MainForm(SingleInstanceGuard guard, bool startHidden, bool consented, bool noField) {
             this.guard = guard;
             this.startHidden = startHidden;
             this.consented = consented;
+            this.noField = noField;
             Text = Program.AppName;
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(960, 620);
@@ -497,7 +505,11 @@ namespace TypingRecorder {
                 capture.Start();
                 monitor.Start();
                 clipboard.Start();
-                fieldClient.Start();   // worker-spawn failure is reported via OnFieldGap, never thrown
+                if (!noField) {
+                    fieldClient.Start();   // worker-spawn failure is reported via OnFieldGap, never thrown
+                } else {
+                    AppendLive("[diag] --no-field: UIA field reader OFF — keystroke path only (via:typed)");
+                }
                 pendingClipOp = null;
                 recording = true;
                 try { if (idleWatch != null) idleWatch.Rearm(); } catch { }  // re-arm idle-lock for this session
@@ -768,8 +780,9 @@ namespace TypingRecorder {
                 sb.AppendLine("  field entries saved : " + (reconciler != null ? reconciler.Stats.FieldSuperseded : 0));
                 sb.AppendLine("  keys held back while paused: " + capture.SecureSuppressedKeys);
                 sb.AppendLine("  stale pauses auto-cleared  : " + secureLeaseExpiries);
-                sb.AppendLine("  field worker : " + (fieldClient != null && fieldClient.WorkerAlive ? "running" : "not running")
-                    + (fieldClient != null && fieldClient.LastGap != null ? "  (last: " + fieldClient.LastGap + ")" : ""));
+                sb.AppendLine("  field worker : " + (noField ? "DISABLED (--no-field diagnostic)"
+                    : ((fieldClient != null && fieldClient.WorkerAlive ? "running" : "not running")
+                       + (fieldClient != null && fieldClient.LastGap != null ? "  (last: " + fieldClient.LastGap + ")" : ""))));
             }
             sb.AppendLine();
             sb.AppendLine("BY APP");
