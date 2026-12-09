@@ -34,6 +34,39 @@ namespace TypingRecorder {
 
         static string Join(List<string> l) { return l == null ? "<null>" : string.Join(",", l.ToArray()); }
 
+        // -- end-to-end per-app capture helpers (reconciler -> real writer -> file -> parser) --
+        static void FeedTyped(Action<CaptureRecord> commit, DateTime when, string app,
+                              string title, string host, string path, string text) {
+            CaptureReconciler rc = new CaptureReconciler(commit);
+            rc.FeedKeystroke(when, app, title, host, path, text, false); // keystroke path, no field
+            rc.FlushAll();                                               // commit the open session now
+        }
+        static void FeedField(Action<CaptureRecord> commit, DateTime when, string app,
+                              string title, string host, string path, string text) {
+            CaptureReconciler rc = new CaptureReconciler(commit);
+            ContextSnapshot ctx = new ContextSnapshot(app, title, host, path);
+            rc.FeedKeystroke(when, app, title, host, path, "typ", false);          // a few raw keys...
+            rc.FeedFieldSnapshot(when.AddMilliseconds(100), app, text, "fid-" + host, ctx); // ...then the field value
+            rc.FlushAll();
+        }
+        static ParsedEntry FindEntry(List<ParsedEntry> es, string app, string host) {
+            if (es == null) return null;
+            foreach (ParsedEntry p in es) {
+                if (p == null || !string.Equals(p.App, app, StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.IsNullOrEmpty(host)) { if (string.IsNullOrEmpty(p.Host)) return p; }
+                else if (string.Equals(p.Host, host, StringComparison.OrdinalIgnoreCase)) return p;
+            }
+            return null;
+        }
+        static void CheckApp(List<ParsedEntry> es, string app, string host, string viaStarts, string bodyContains) {
+            ParsedEntry p = FindEntry(es, app, host);
+            bool ok = p != null
+                && p.Via != null && p.Via.StartsWith(viaStarts, StringComparison.Ordinal)
+                && p.Body != null && p.Body.IndexOf(bodyContains, StringComparison.Ordinal) >= 0;
+            Check("e2e " + app + (host == null ? "" : " @ " + host) + " -> " + viaStarts, ok,
+                  p == null ? "NO ENTRY SAVED" : ("via=" + p.Via + " host=" + (p.Host == null ? "-" : p.Host)));
+        }
+
         [STAThread]
         static int Main() {
             string cap = MarkdownStore.CaptureDir;
@@ -464,6 +497,57 @@ namespace TypingRecorder {
                     Check("recon whitespace not committed", rec.Count == 0, "count=" + rec.Count);
                 }
             } catch (Exception e) { Check("recon (no exception)", false, e.GetType().Name + ": " + e.Message); }
+
+            // ------- CAPTURE CHAIN PER APP (end to end: reconciler -> real writer -> Markdown file -> parser) -------
+            // "Any place you can type should record." For each app the owner named, drive the exact
+            // signals the live capture chain feeds, through the REAL reconciler and the REAL
+            // MarkdownStore writer, then read the day back through the REAL parser and assert one
+            // correctly-labelled entry landed on disk. This proves every layer the app controls,
+            // end to end. It cannot drive the OS keyboard hook itself (only physical typing does;
+            // the Diagnostics "keys seen" counter tracks that at runtime).
+            try {
+                string d = "1997-07-07";
+                foreach (string f in Directory.GetFiles(cap, d + ".md*")) { try { File.Delete(f); } catch { } }
+                DateTime B = new DateTime(1997, 7, 7, 9, 0, 0, DateTimeKind.Local);
+                Action<CaptureRecord> toDisk = delegate(CaptureRecord r) {
+                    // Mirror the live CaptureWriter: redact, then append to the day file on disk.
+                    MarkdownStore.Append(r.When, r.App, r.Title, r.Host, r.Path, r.Via, Redaction.Mask(r.Text));
+                };
+
+                // Keystroke-only apps (no UIA field snapshot) -> saved via "typed".
+                FeedTyped(toDisk, B.AddSeconds(1), "notepad.exe",  "Untitled - Notepad",     null, null, "meeting notes draft");
+                FeedTyped(toDisk, B.AddSeconds(2), "explorer.exe", "Search Results",         null, null, "quarterly budget file");
+                FeedTyped(toDisk, B.AddSeconds(3), "ms-teams.exe", "Chat | Microsoft Teams", null, null, "status update for standup");
+                FeedTyped(toDisk, B.AddSeconds(4), "outlook.exe",  "Inbox - Outlook",        null, null, "reply to the vendor");
+                FeedTyped(toDisk, B.AddSeconds(5), "code.exe",     "Program.cs - VS Code",   null, null, "add a null check here");
+
+                // Browser on DIFFERENT sites: the field snapshot supersedes -> saved via "field",
+                // each site its own entry with its own host.
+                FeedField(toDisk, B.AddSeconds(6), "chrome.exe", "Issue - GitHub",  "github.com",  "/acme/app/issues/1", "repro crash on save");
+                FeedField(toDisk, B.AddSeconds(7), "chrome.exe", "Google Search",   "google.com",  "/search",            "windows keyboard hook");
+                FeedField(toDisk, B.AddSeconds(8), "chrome.exe", "New chat",        "chatgpt.com", "/",                  "summarise these notes");
+
+                List<ParsedEntry> es = CaptureParser.Parse(d, MarkdownStore.ReadDay(d));
+                Check("e2e all apps saved one entry each", es != null && es.Count == 8,
+                      "count=" + (es == null ? "null" : es.Count.ToString()));
+
+                CheckApp(es, "notepad.exe",  null,          "typed", "meeting notes draft");
+                CheckApp(es, "explorer.exe", null,          "typed", "quarterly budget file");
+                CheckApp(es, "ms-teams.exe", null,          "typed", "status update for standup");
+                CheckApp(es, "outlook.exe",  null,          "typed", "reply to the vendor");
+                CheckApp(es, "code.exe",     null,          "typed", "add a null check here");
+                CheckApp(es, "chrome.exe",   "github.com",  "field", "repro crash on save");
+                CheckApp(es, "chrome.exe",   "google.com",  "field", "windows keyboard hook");
+                CheckApp(es, "chrome.exe",   "chatgpt.com", "field", "summarise these notes");
+
+                // None of the named apps is on the always-excluded keystroke block list.
+                string[] named = { "notepad", "explorer", "ms-teams", "teams", "outlook", "code", "chrome", "msedge", "firefox", "slack" };
+                bool anyBlocked = false; string blocked = "";
+                foreach (string a in named) if (GlobalKeyboardCapture.IsBlockedProcess(a)) { anyBlocked = true; blocked += a + " "; }
+                Check("e2e named apps are not keystroke-blocked", !anyBlocked, blocked);
+
+                foreach (string f in Directory.GetFiles(cap, d + ".md*")) { try { File.Delete(f); } catch { } }
+            } catch (Exception e) { Check("e2e per-app (no exception)", false, e.GetType().Name + ": " + e.Message); }
 
             // ---------------- process-name resolution (hook hot path) ----------------
             try {
