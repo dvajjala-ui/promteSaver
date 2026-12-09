@@ -39,6 +39,7 @@ namespace TypingRecorder {
             // not recording, and defer consent to the first open / Record.
             bool autostart = args != null && Array.IndexOf(args, "--autostart") >= 0;
             bool noField = args != null && Array.IndexOf(args, "--no-field") >= 0; // diagnostic: keystroke path only
+            if (args != null && Array.IndexOf(args, "--trace") >= 0) { Trace.Enabled = true; Trace.Init(); } // content-free chain trace
 
             SingleInstanceGuard guard;
             if (!SingleInstanceGuard.TryAcquire(out guard)) {
@@ -207,6 +208,8 @@ namespace TypingRecorder {
         // Teams / Explorer / app B), without waiting for the time lease to run down.
         string secureProcess;
         int secureLeaseExpiries;   // diagnostics only
+        // --trace: last content-free counters logged, so a tick only logs on change.
+        int lastTraceKeys = -1, lastTraceChunks = -1, lastTraceTyped = -1, lastTraceField = -1;
 
         bool recording;
 
@@ -285,6 +288,20 @@ namespace TypingRecorder {
                             secureProcess = null;
                             secureLeaseExpiries++;
                             AppendLive("[field] protected-field signal not renewed — keystroke capture resumed");
+                        }
+                    }
+                    // Content-free chain trace (only when --trace, and only on change).
+                    if (Trace.Enabled && capture != null) {
+                        int ks = capture.KeysSeen, ch = capture.ChunksFlushed;
+                        int ty = reconciler != null ? reconciler.Stats.KeystrokeOnly : 0;
+                        int fl = reconciler != null ? reconciler.Stats.FieldSuperseded : 0;
+                        if (ks != lastTraceKeys || ch != lastTraceChunks || ty != lastTraceTyped || fl != lastTraceField) {
+                            ContextSnapshot ts = monitor.Current;
+                            Trace.Log("tick keysSeen=" + ks + " chunksFlushed=" + ch
+                                + " typedEntries=" + ty + " fieldEntries=" + fl
+                                + " secure=" + (capture.IsSecureField ? "1" : "0")
+                                + " fg=" + (ts != null && ts.Process != null ? ts.Process : "-"));
+                            lastTraceKeys = ks; lastTraceChunks = ch; lastTraceTyped = ty; lastTraceField = fl;
                         }
                     }
                 }
@@ -516,6 +533,8 @@ namespace TypingRecorder {
                 appCounts.Clear(); skipLog.Clear();
                 sessionChunks = 0; sessionChars = 0; lastDiagKey = null;
                 secureLeaseExpiries = 0; secureLeaseUntil = DateTime.MinValue; secureProcess = null;
+                lastTraceKeys = -1; lastTraceChunks = -1; lastTraceTyped = -1; lastTraceField = -1;
+                Trace.Log("recording STARTED  hook=installed  noField=" + noField);
                 AppendLive("--- recording started " + DateTime.Now.ToString("HH:mm:ss") + " ---");
             } catch (Exception e) {
                 // Roll back anything already started so the keyboard hook is never left

@@ -65,10 +65,13 @@ namespace TypingRecorder {
                 try {
                     string text = Redaction.Mask(r.Text);
                     string summary = MarkdownStore.Append(r.When, r.App, r.Title, r.Host, r.Path, r.Via, text);
+                    Trace.Log("writer.wrote app=" + r.App + " via=" + r.Via
+                        + " chars=" + (text != null ? text.Length : 0) + (summary == null ? " (empty-skipped)" : ""));
                     if (summary != null && onWritten != null)
                         onWritten(summary, r.App, text != null ? text.Length : 0, r.When);
-                } catch {
+                } catch (Exception ex) {
                     // A single bad write must never kill the writer thread.
+                    Trace.Log("writer.ERROR " + ex.GetType().Name);
                 }
             }
         }

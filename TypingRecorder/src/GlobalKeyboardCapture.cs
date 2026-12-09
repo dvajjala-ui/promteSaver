@@ -137,6 +137,8 @@ namespace TypingRecorder {
         // and the drop is downstream; if it stays 0 while typing, the hook is not receiving
         // events at all (desktop / elevation / security-product interference). A COUNT only.
         int keysSeen;
+        // Content-free diagnostic: chunks handed to the host (onChunk) this session.
+        int chunksFlushed;
 
         sealed class WindowBuffer {
             internal string Source;
@@ -173,6 +175,9 @@ namespace TypingRecorder {
         /// <summary>Total key-down events the hook has received this session. Proves the
         /// hook is installed and delivering; a count only, never what was typed.</summary>
         internal int KeysSeen { get { return keysSeen; } }
+        /// <summary>Chunks handed to the host this session (printable text flushed on
+        /// idle/Enter). Count only, never the text.</summary>
+        internal int ChunksFlushed { get { return chunksFlushed; } }
 
         /// <summary>
         /// Called on the UI thread when focus enters (on=true) or leaves (on=false) a
@@ -195,6 +200,7 @@ namespace TypingRecorder {
             }
             secureSuppressedKeys = 0;
             keysSeen = 0;
+            chunksFlushed = 0;
             enabled = true;
         }
 
@@ -403,6 +409,7 @@ namespace TypingRecorder {
             entry.Buffer.Length = 0;
             if (string.IsNullOrWhiteSpace(text)) return;
             string sourceName = src.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? src : src + ".exe";
+            chunksFlushed++;
             onChunk(new KeystrokeChunk(sourceName, text, isEnter));
         }
 
