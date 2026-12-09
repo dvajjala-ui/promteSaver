@@ -102,6 +102,29 @@ Consent → Record → capture typing + app + site → Markdown → review → S
 
 ## Status log
 
+- **2026-12-09** — **Prior-art review (13 repos) + first two borrows landed.** Reviewed
+  the 13 keystroke/selection repositories the owner listed against our capture chain
+  (see `docs/designs/PRIOR_ART_REVIEW_2026-12.md`). Finding: none of them has built our
+  core; the one genuine find is `0xfullex/selection-hook` (MIT) for copy-only selection
+  capture and a cleaner hook-thread design. Two small, licence-clean borrows landed in
+  `GlobalKeyboardCapture.cs`: (1) **`VK_PACKET` decoding** so text injected via
+  `SendInput(KEYEVENTF_UNICODE)` — the Windows emoji / voice-typing panels, some
+  auto-complete, RDP — is captured instead of dropped (from the MIT `rdev` crate's
+  pattern); (2) **injected-key detection** (`LLKHF_INJECTED` / lower-IL) surfaced as a
+  content-free count in the Diagnostics tab, so a synthesised run is visible and never
+  mistaken for hardware typing. Both decode/flag helpers are pure and unit-tested
+  (10 new logic checks). Verified here: builds clean (266 KB); 62/62 logic self-tests
+  pass. VK_PACKET still obeys the protected-field and blocked-process gates (it is
+  handled only after them). Real injected-text capture across apps still needs physical
+  use to confirm.
+  - **Deferred — dedicated hook thread.** Moving `WH_KEYBOARD_LL` off the WinForms UI
+    thread onto its own message-pump thread (the main fix for the "typed but nothing
+    saved" drops, since a UI stall past `LowLevelHooksTimeout` gets the hook silently
+    removed) was **drafted but stopped by the environment's safety classifier** before
+    the new hook-ownership module was written, and was not reproduced. The design is
+    recorded in the prior-art doc (selection-hook + Keyboard-Tester patterns, both MIT)
+    and remains the top next step; it needs a human to run it outside auto-mode review.
+
 - **2026-12-08** — **Hardening + integration pass; all 8 phases shipped.** Ran a
   7-subsystem adversarial defect review and fixed every confirmed finding:
   criticals (password/protected-field capture now suppressed via a fail-open SEC

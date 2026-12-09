@@ -549,6 +549,23 @@ namespace TypingRecorder {
                 foreach (string f in Directory.GetFiles(cap, d + ".md*")) { try { File.Delete(f); } catch { } }
             } catch (Exception e) { Check("e2e per-app (no exception)", false, e.GetType().Name + ": " + e.Message); }
 
+            // ---------------- injected-key + VK_PACKET decoding (hook helpers) ----------------
+            try {
+                // IsInjected: only the injected flags (0x10 / 0x02) count; ordinary flags do not.
+                Check("inject flag 0x10 is injected", GlobalKeyboardCapture.IsInjected(0x10), null);
+                Check("inject flag 0x02 (lower IL) is injected", GlobalKeyboardCapture.IsInjected(0x02), null);
+                Check("inject flag extended-only not injected", !GlobalKeyboardCapture.IsInjected(0x01), null);
+                Check("inject flag up+extended not injected", !GlobalKeyboardCapture.IsInjected(0x81), null);
+                Check("inject flag zero not injected", !GlobalKeyboardCapture.IsInjected(0x00), null);
+                Check("inject flag injected+extended still injected", GlobalKeyboardCapture.IsInjected(0x11), null);
+
+                // DecodePacketChar: scanCode low word is a UTF-16 unit; NUL -> null; high word ignored.
+                Check("packet decodes ASCII", GlobalKeyboardCapture.DecodePacketChar((uint)'A') == "A", null);
+                Check("packet decodes BMP unicode", GlobalKeyboardCapture.DecodePacketChar(0x00E9) == "é", null); // é
+                Check("packet NUL is null", GlobalKeyboardCapture.DecodePacketChar(0) == null, null);
+                Check("packet ignores high word", GlobalKeyboardCapture.DecodePacketChar(0xAB0000 | (uint)'z') == "z", null);
+            } catch (Exception e) { Check("inject/packet (no exception)", false, e.GetType().Name + ": " + e.Message); }
+
             // ---------------- process-name resolution (hook hot path) ----------------
             try {
                 Check("procname strips dir + .exe", ProcessNames.Strip("C:\\Windows\\System32\\notepad.exe") == "notepad", null);

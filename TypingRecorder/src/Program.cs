@@ -795,6 +795,7 @@ namespace TypingRecorder {
                 //   typed entries saved            -> keystroke path committed via:typed.
                 //   field entries saved            -> the UIA field path won for that app.
                 sb.AppendLine("  keys seen (hook) : " + capture.KeysSeen);
+                sb.AppendLine("  of those, injected : " + capture.InjectedKeys + " (synthesised, e.g. emoji/voice panel)");
                 sb.AppendLine("  typed entries saved : " + (reconciler != null ? reconciler.Stats.KeystrokeOnly : 0));
                 sb.AppendLine("  field entries saved : " + (reconciler != null ? reconciler.Stats.FieldSuperseded : 0));
                 sb.AppendLine("  keys held back while paused: " + capture.SecureSuppressedKeys);
