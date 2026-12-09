@@ -119,7 +119,7 @@ Documents\TypingRecorder\captures\YYYY-MM-DD.md.enc    (if encryption is on)
 
 | File | Role |
 | --- | --- |
-| `GlobalKeyboardCapture.cs` | Low-level keyboard hook (`WH_KEYBOARD_LL`); reconstructs typed text per app with `ToUnicodeEx` (layout-correct). Pauses on protected fields. |
+| `GlobalKeyboardCapture.cs` | Low-level keyboard hook (`WH_KEYBOARD_LL`); reconstructs typed text per app with `ToUnicodeEx` (layout-correct). Decodes injected Unicode (`VK_PACKET`, e.g. the emoji / voice-typing panel) and counts OS-flagged injected events for the Diagnostics tab. Pauses on protected fields. |
 | `ActiveContext.cs` | Background poller for the active app, window title, and — for browsers — the address-bar URL via UI Automation. |
 | `FocusedFieldReader.cs` / `FieldWorkerHost.cs` / `FieldSnapshotClient.cs` | Out-of-process UI Automation field reader (same exe, `--field-worker`) that captures non-keystroke text and signals protected fields. |
 | `ClipboardWatch.cs` | Copy / cut / paste capture. |

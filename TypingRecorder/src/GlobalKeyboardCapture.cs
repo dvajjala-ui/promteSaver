@@ -92,6 +92,18 @@ namespace TypingRecorder {
         const int VK_C         = 0x43; // Ctrl+C (copy)
         const int VK_V         = 0x56; // Ctrl+V (paste)
         const int VK_X         = 0x58; // Ctrl+X (cut)
+        // Text inserted with SendInput(KEYEVENTF_UNICODE) - the Windows emoji / voice-typing
+        // panels, auto-complete that commits via injection, some RDP paths - arrives as a
+        // single VK_PACKET whose UTF-16 code unit is carried in scanCode (not vkCode). The
+        // owner's request is to capture the resulting text "any how", so we decode it.
+        const int VK_PACKET    = 0xE7;
+
+        // KBDLLHOOKSTRUCT.flags: the event was synthesised rather than physically typed.
+        // We still record it (the product captures resulting text, not only hardware keys),
+        // but we COUNT it so an injected run is visible in diagnostics and never mistaken
+        // for hardware input. (0x02 = injected from a lower integrity level.)
+        const uint LLKHF_INJECTED          = 0x10;
+        const uint LLKHF_LOWER_IL_INJECTED = 0x02;
 
         // -- Blocked processes -------------------------------------------------
         // Browsers are intentionally NOT blocked - capturing typing in browsers
@@ -139,6 +151,10 @@ namespace TypingRecorder {
         int keysSeen;
         // Content-free diagnostic: chunks handed to the host (onChunk) this session.
         int chunksFlushed;
+        // Content-free diagnostic: key-down events this session whose flags marked them
+        // injected (SendInput / automation / dictation) rather than physically typed. A
+        // COUNT only; it never says what was injected, only how much was.
+        int injectedKeys;
 
         sealed class WindowBuffer {
             internal string Source;
@@ -178,6 +194,24 @@ namespace TypingRecorder {
         /// <summary>Chunks handed to the host this session (printable text flushed on
         /// idle/Enter). Count only, never the text.</summary>
         internal int ChunksFlushed { get { return chunksFlushed; } }
+        /// <summary>Key-down events this session the OS flagged as injected (synthesised,
+        /// not physically typed). Count only, never the text.</summary>
+        internal int InjectedKeys { get { return injectedKeys; } }
+
+        /// <summary>True when the hook flags mark an event as injected (SendInput /
+        /// keybd_event / automation) rather than physically typed. Pure flag test, so it
+        /// is unit-testable without a live hook.</summary>
+        internal static bool IsInjected(uint flags) {
+            return (flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0;
+        }
+
+        /// <summary>Decode a VK_PACKET event's UTF-16 code unit (carried in scanCode) into
+        /// its character, or null when it is NUL / unusable. Pure, so it is unit-testable
+        /// without a live hook. The high word of scanCode is ignored.</summary>
+        internal static string DecodePacketChar(uint scanCode) {
+            char ch = (char)(scanCode & 0xFFFF);
+            return ch == '\0' ? null : ch.ToString();
+        }
 
         /// <summary>
         /// Called on the UI thread when focus enters (on=true) or leaves (on=false) a
@@ -201,6 +235,7 @@ namespace TypingRecorder {
             secureSuppressedKeys = 0;
             keysSeen = 0;
             chunksFlushed = 0;
+            injectedKeys = 0;
             enabled = true;
         }
 
@@ -230,6 +265,7 @@ namespace TypingRecorder {
             var kbd = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
             uint vk = kbd.vkCode;
             keysSeen++; // content-free proof the hook is delivering key-down events
+            if (IsInjected(kbd.flags)) injectedKeys++; // content-free: how much was synthesised
 
             IntPtr window = GetForegroundWindow();
             if (window == IntPtr.Zero) return;
@@ -276,6 +312,28 @@ namespace TypingRecorder {
             }
 
             StringBuilder buf = windowBuffers[window].Buffer;
+
+            // -- Injected Unicode (VK_PACKET): emoji / voice-typing panel, some
+            //    auto-complete, RDP. The character is a UTF-16 unit in scanCode, not a
+            //    key to reconstruct. We reach here only after the protected-field and
+            //    blocked-process gates above, so injected text obeys the same exclusions
+            //    as typing. ToUnicodeEx cannot decode VK_PACKET, so decode it directly.
+            if (vk == VK_PACKET) {
+                string packet = DecodePacketChar(kbd.scanCode);
+                if (!string.IsNullOrEmpty(packet)) {
+                    if (buf.Length >= MaxBufferChars) {
+                        FlushWindow(window, false);
+                        if (!windowBuffers.ContainsKey(window)) {
+                            windowBuffers[window] = new WindowBuffer(source);
+                            lruNodes[window] = lruOrder.AddLast(window);
+                        }
+                        buf = windowBuffers[window].Buffer;
+                    }
+                    buf.Append(packet);
+                    idleTimer.Stop(); idleTimer.Start();
+                }
+                return;
+            }
 
             // -- IME composition: this key is being consumed by an input method, so
             //    the final (often CJK) text is produced elsewhere, not by this raw
